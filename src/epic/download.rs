@@ -260,8 +260,10 @@ impl Journal {
         let failed = |error: io::Error| Error::new(Code::FileWrite, &path, error);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).map_err(failed)?;
-        let header = format!("unrealhub {}\n", hex(manifest));
-        let resumed = bytes.starts_with(header.as_bytes());
+        let header = format!("devhub {}\n", hex(manifest));
+        let legacy_header = format!("unrealhub {}\n", hex(manifest));
+        let resumed =
+            bytes.starts_with(header.as_bytes()) || bytes.starts_with(legacy_header.as_bytes());
         let mut done = HashSet::new();
         if resumed {
             let end = bytes.iter().rposition(|byte| *byte == b'\n').unwrap_or(0) + 1;

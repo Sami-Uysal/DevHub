@@ -2,15 +2,7 @@
 
 mod epic_cli;
 
-use serde::Serialize;
-use serde_json::{Value, json};
-use std::{
-    env,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::Instant,
-};
-use unreal_hub::{
+use dev_hub::{
     Error, ProjectDir,
     detect::{Locations, ProjectInput, Reporter, scan_engines, scan_projects},
     epic, git,
@@ -21,16 +13,24 @@ use unreal_hub::{
     store::{CONFIG, Store},
     ui,
 };
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
 
-const USAGE: &str = "usage: unreal-hub [--data-dir DIR]
-       unreal-hub scan engines|projects [--data-dir DIR]
-       unreal-hub engine plugins DIR
-       unreal-hub project size|stats|plugins|configs|git|log FILE.uproject
-       unreal-hub epic login-url|login|status|logout [--data-dir DIR]
-       unreal-hub epic library [--refresh] [--data-dir DIR]
-       unreal-hub epic vault [DIR] [--data-dir DIR]
-       unreal-hub epic download ARTIFACT_ID [--data-dir DIR]
-       unreal-hub epic install ARTIFACT_ID FILE.uproject [--overwrite|--skip] [--any-engine] [--data-dir DIR]";
+const USAGE: &str = "usage: dev-hub [--data-dir DIR]
+       dev-hub scan engines|projects [--data-dir DIR]
+       dev-hub engine plugins DIR
+       dev-hub project size|stats|plugins|configs|git|log PROJECT
+       dev-hub epic login-url|login|status|logout [--data-dir DIR]
+       dev-hub epic library [--refresh] [--data-dir DIR]
+       dev-hub epic vault [DIR] [--data-dir DIR]
+       dev-hub epic download ARTIFACT_ID [--data-dir DIR]
+       dev-hub epic install ARTIFACT_ID FILE.uproject [--overwrite|--skip] [--any-engine] [--data-dir DIR]";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,16 +59,15 @@ fn main() -> ExitCode {
 }
 
 fn run(mut arguments: Vec<String>) -> Result<String, String> {
-    let dir = match arguments.iter().position(|item| item == "--data-dir") {
+    let store = match arguments.iter().position(|item| item == "--data-dir") {
         Some(index) if index + 1 < arguments.len() => {
             let value = PathBuf::from(arguments.remove(index + 1));
             arguments.remove(index);
-            value
+            Store::new(value)
         }
         Some(_) => return Err(USAGE.into()),
-        None => Store::default_dir().ok_or("no data directory")?,
+        None => Store::open_default().ok_or("no data directory")?,
     };
-    let store = Store::new(dir);
     let started = Instant::now();
     let words: Vec<_> = arguments.iter().map(String::as_str).collect();
     match words.as_slice() {

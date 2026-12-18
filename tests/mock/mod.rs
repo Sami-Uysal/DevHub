@@ -409,7 +409,7 @@ pub fn info(port: u16, manifest: &[u8], urls: &[&str]) -> Answer {
 }
 
 fn port(call: &Call, ports: &Mutex<u16>) -> u16 {
-    assert!(call.agent.starts_with("UnrealHub/"));
+    assert!(call.agent.starts_with("DevHub/"));
     *ports.lock().unwrap()
 }
 

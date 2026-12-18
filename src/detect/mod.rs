@@ -15,6 +15,7 @@ pub use scan::{Cancel, Event, Reporter, Scanner, Snapshot};
 pub use version::{Version, compare_versions, version_group};
 
 use crate::Error;
+pub use crate::engines::EngineFamily;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

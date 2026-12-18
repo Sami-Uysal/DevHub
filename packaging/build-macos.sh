@@ -8,15 +8,15 @@ if [[ "${1:-}" == "--skip-build" ]]; then
   SKIP_BUILD=1
 fi
 
-VERSION="$(python3 -c 'import json, subprocess; m = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])); print(next(p["version"] for p in m["packages"] if p["name"] == "unreal-hub"))')"
+VERSION="$(python3 -c 'import json, subprocess; m = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])); print(next(p["version"] for p in m["packages"] if p["name"] == "dev-hub"))')"
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   cargo build --release --locked
 fi
 
-APP_BIN="target/release/unreal-hub"
+APP_BIN="target/release/dev-hub"
 DIST="target/dist"
-APP_BUNDLE="target/macos/UnrealHub.app"
+APP_BUNDLE="target/macos/DevHub.app"
 ICONSET="target/icon.iconset"
 DMG_ROOT="target/dmg-root"
 
@@ -37,8 +37,8 @@ sips -z 1024 1024 -s format png assets/icon.png --out "$ICONSET/icon_512x512@2x.
 iconutil -c icns "$ICONSET" -o target/AppIcon.icns
 
 # --- .app bundle ---
-cp "$APP_BIN" "$APP_BUNDLE/Contents/MacOS/unreal-hub"
-chmod 0755 "$APP_BUNDLE/Contents/MacOS/unreal-hub"
+cp "$APP_BIN" "$APP_BUNDLE/Contents/MacOS/dev-hub"
+chmod 0755 "$APP_BUNDLE/Contents/MacOS/dev-hub"
 cp target/AppIcon.icns "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP_BUNDLE/Contents/Resources/LICENSE.txt"
 
@@ -50,17 +50,17 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>unreal-hub</string>
+  <string>dev-hub</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.unrealhub.manager</string>
+  <string>com.devhub.manager</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>UnrealHub</string>
+  <string>DevHub</string>
   <key>CFBundleDisplayName</key>
-  <string>UnrealHub</string>
+  <string>DevHub</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -78,15 +78,15 @@ EOF
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 # --- .zip & .dmg ---
-ZIP_NAME="UnrealHub-${VERSION}-arm64-mac.zip"
+ZIP_NAME="DevHub-${VERSION}-arm64-mac.zip"
 ZIP_FILE="$DIST/$ZIP_NAME"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_FILE"
 
-DMG_NAME="UnrealHub-${VERSION}-arm64.dmg"
+DMG_NAME="DevHub-${VERSION}-arm64.dmg"
 DMG_FILE="$DIST/$DMG_NAME"
-cp -R "$APP_BUNDLE" "$DMG_ROOT/UnrealHub.app"
+cp -R "$APP_BUNDLE" "$DMG_ROOT/DevHub.app"
 ln -s /Applications "$DMG_ROOT/Applications"
-hdiutil create -volname "UnrealHub" -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG_FILE"
+hdiutil create -volname "DevHub" -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG_FILE"
 
 # --- latest-mac.yml ---
 python3 - "$VERSION" "$ZIP_NAME" "$ZIP_FILE" "$DMG_NAME" "$DMG_FILE" "$DIST/latest-mac.yml" <<'PY'

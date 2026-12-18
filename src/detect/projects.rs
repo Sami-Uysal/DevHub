@@ -1,9 +1,11 @@
 use super::{
-    Locations, Read, Reporter, Resolver, Source, SourceStatus,
-    walk::{Entry, list, walk},
+    EngineFamily, Locations, Read, Reporter, Resolver, Source, SourceStatus,
+    walk::{Entry, detected_projects, list, walk},
 };
 use crate::{
-    Code, Error, paths,
+    Code, Error, engines,
+    files::ProjectDir,
+    paths,
     store::{self, LaunchProfile, ProjectOverride, Store, StoredProject},
     text,
 };
@@ -54,6 +56,8 @@ pub struct Project {
     pub last_modified: f64,
     pub thumbnail: Option<Thumbnail>,
     pub launch_profiles: Vec<LaunchProfile>,
+    #[serde(default)]
+    pub family: EngineFamily,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -108,15 +112,20 @@ struct Collector<'a> {
 
 impl Collector<'_> {
     fn add(&self, path: &Path, stored: Option<&StoredProject>) -> bool {
-        let path = paths::absolute(path);
+        let Ok(dir) = ProjectDir::open(path) else {
+            return false;
+        };
+        let path = dir.path.clone();
         let key = paths::absolute_key(&path);
-        let Some(last_modified) = modified(&path) else {
+        let Some(last_modified) = modified(&dir.file) else {
             return false;
         };
         if !self.seen.lock().unwrap().insert(key.clone()) {
             return true;
         }
-        let version = association(&path)
+        let adapter = engines::adapter(dir.family);
+        let version = adapter
+            .read_version(&dir)
             .or_else(|| {
                 stored
                     .map(|project| project.version.clone())
@@ -125,26 +134,27 @@ impl Collector<'_> {
             .unwrap_or_else(|| "Unknown".into());
         let changes = self.input.overrides.get(&key);
         let text = |value: Option<&String>| value.filter(|text| !text.is_empty()).cloned();
+        let engine_version = if dir.family == EngineFamily::Unreal {
+            self.resolver.version(&path, &version)
+        } else {
+            (version != "Unknown").then(|| version.clone())
+        };
         let project = Project {
             name: text(changes.and_then(|item| item.name.as_ref()))
                 .or_else(|| text(stored.map(|item| &item.name)))
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                }),
-            engine_version: self.resolver.version(&path, &version),
+                .unwrap_or_else(|| adapter.default_name(&dir)),
+            engine_version,
             version,
             last_modified,
             thumbnail: text(changes.and_then(|item| item.thumbnail.as_ref()))
                 .or_else(|| text(stored.and_then(|item| item.thumbnail.as_ref())))
                 .map(|value| Thumbnail::parse(&value))
-                .or_else(|| screenshot(&path).map(Thumbnail::File)),
+                .or_else(|| adapter.auto_thumbnail(&dir).map(Thumbnail::File)),
             launch_profiles: changes
                 .and_then(|item| item.launch_profiles.clone())
                 .or_else(|| stored.and_then(|item| item.launch_profiles.clone()))
                 .unwrap_or_default(),
+            family: dir.family,
             path,
         };
         self.reporter.found(project.clone());
@@ -204,9 +214,9 @@ pub fn scan_projects(
         &input.folders,
         &reporter.cancel,
         &|directories, path| reporter.progress(directories, path),
-        &|_, entries, _| {
-            for entry in entries.iter().filter(|entry| entry.is_project()) {
-                let found = collector.add(&entry.path, None);
+        &|directory, entries, _| {
+            for path in detected_projects(directory, entries) {
+                let found = collector.add(&path, None);
                 results.lock().unwrap().push(found);
             }
         },
@@ -234,9 +244,21 @@ pub fn scan_projects(
 }
 
 pub(crate) fn modified(path: &Path) -> Option<f64> {
-    let metadata = fs::metadata(path).ok().filter(|item| item.is_file())?;
-    let time = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(time.as_secs_f64() * 1000.0)
+    let metadata = fs::metadata(path).ok()?;
+    let time = if metadata.is_file() {
+        metadata.modified().ok()?
+    } else if metadata.is_dir() {
+        let dir = ProjectDir::open(path).ok()?;
+        fs::metadata(dir.file)
+            .ok()
+            .filter(|item| item.is_file())?
+            .modified()
+            .ok()?
+    } else {
+        return None;
+    };
+    let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
+    Some(elapsed.as_secs_f64() * 1000.0)
 }
 
 pub(crate) fn association(path: &Path) -> Option<String> {
@@ -245,11 +267,6 @@ pub(crate) fn association(path: &Path) -> Option<String> {
         .as_str()
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-}
-
-fn screenshot(project: &Path) -> Option<PathBuf> {
-    let file = project.parent()?.join("Saved").join("AutoScreenshot.png");
-    file.is_file().then_some(file)
 }
 
 fn editor_projects(locations: &Locations) -> Read<PathBuf> {

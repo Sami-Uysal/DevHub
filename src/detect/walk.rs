@@ -29,7 +29,8 @@ const IGNORED: &[&str] = &[
 ];
 const PROJECT_INTERNALS: &[&str] = &["content", "source", "plugins", "build", "config"];
 const ENGINE_INTERNALS: &[&str] = &["engine", "featurepacks", "templates"];
-const UNITY_INTERNALS: &[&str] = &["library", "temp", "logs"];
+const UNITY_INTERNALS: &[&str] = &["library", "temp", "logs", "obj", "usersettings"];
+const GODOT_INTERNALS: &[&str] = &[".godot", ".import"];
 const PROGRESS_STEP: usize = 32;
 
 pub struct Entry {
@@ -41,8 +42,24 @@ pub struct Entry {
 
 impl Entry {
     pub fn is_project(&self) -> bool {
-        self.is_file && self.name.ends_with(".uproject")
+        self.is_file && (self.name.ends_with(".uproject") || self.name == "project.godot")
     }
+}
+
+pub fn detected_projects(directory: &Path, entries: &[Entry]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = entries
+        .iter()
+        .filter(|entry| entry.is_project())
+        .map(|entry| entry.path.clone())
+        .collect();
+    if entries
+        .iter()
+        .any(|entry| entry.is_dir && entry.name == "projectsettings")
+        && crate::files::ProjectDir::is_unity_dir(directory)
+    {
+        found.push(directory.to_path_buf());
+    }
+    found
 }
 
 type Visit<'a> = dyn Fn(&Path, &[Entry], Option<Build>) + Sync + 'a;
@@ -178,10 +195,19 @@ fn children(entries: Vec<Entry>, engine: bool) -> Vec<PathBuf> {
     if engine {
         skipped.push(ENGINE_INTERNALS);
     }
-    if entries.iter().any(Entry::is_project) {
+    if entries
+        .iter()
+        .any(|entry| entry.is_file && entry.name.ends_with(".uproject"))
+    {
         skipped.push(PROJECT_INTERNALS);
     }
-    if has("assets") && has("projectsettings") {
+    if entries
+        .iter()
+        .any(|entry| entry.is_file && entry.name == "project.godot")
+    {
+        skipped.push(GODOT_INTERNALS);
+    }
+    if has("projectsettings") {
         skipped.push(UNITY_INTERNALS);
     }
     entries

@@ -1,10 +1,10 @@
 [package]
-name = "unreal-hub"
-version = "2.0.1"
+name = "dev-hub"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Unreal Engine and project manager"
-repository = "https://github.com/Sami-Uysal/UnrealHub"
+description = "Game engine and project manager for Unreal, Unity, and Godot"
+repository = "https://github.com/Sami-Uysal/DevHub"
 publish = false
 include = ["/src", "/assets", "/locales", "/build.rs", "/LICENSE", "/README.md"]
 

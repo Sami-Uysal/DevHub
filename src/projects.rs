@@ -1,7 +1,11 @@
 use crate::{
     Code, Error,
-    detect::{Engine, EngineKind, Locations, modified, walk::walk},
-    files::{GENERATED, ProjectDir, Tree, is_file_name, replace},
+    detect::{
+        Engine, EngineKind, Locations, modified,
+        walk::{detected_projects, walk},
+    },
+    engines::{self, EngineFamily},
+    files::{ProjectDir, Tree, is_file_name, replace},
     jobs::Control,
     paths, recycle,
     store::{self, ProjectSize, SIZES, Store},
@@ -15,29 +19,10 @@ use std::{
     sync::Mutex,
 };
 
-pub const CACHE_FOLDERS: [&str; 2] = ["Intermediate", "DerivedDataCache"];
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Copied {
-    pub path: PathBuf,
-    pub files: usize,
-    pub size: u64,
-    pub skipped: Vec<PathBuf>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
-pub struct Stats {
-    pub blueprints: usize,
-    pub assets: usize,
-    pub maps: usize,
-    pub cpp: usize,
-    pub headers: usize,
-}
-
 pub fn clean_cache(project: &Path, control: &Control) -> Result<(), Error> {
     let project = ProjectDir::open(project)?;
     let mut folders = Vec::new();
-    for name in CACHE_FOLDERS {
+    for name in engines::adapter(project.family).cache_folders() {
         let folder = project.inside(name)?;
         if folder.is_dir() {
             folders.push(folder);
@@ -72,10 +57,28 @@ fn remove(path: &Path, kind: fs::FileType) -> io::Result<()> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Copied {
+    pub path: PathBuf,
+    pub files: usize,
+    pub size: u64,
+    pub skipped: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Stats {
+    pub blueprints: usize,
+    pub assets: usize,
+    pub maps: usize,
+    pub cpp: usize,
+    pub headers: usize,
+}
+
 pub fn clone_project(project: &Path, name: &str, control: &Control) -> Result<Copied, Error> {
     let project = ProjectDir::open(project)?;
     let folder = project.dir.parent().unwrap_or(&project.dir);
-    copy_project(&project, folder, name, GENERATED, control)
+    let skipped = engines::adapter(project.family).generated_folders();
+    copy_project(&project, folder, name, skipped, control)
 }
 
 pub(crate) fn copy_project(
@@ -94,19 +97,26 @@ pub(crate) fn copy_project(
         return Err(exists(&target));
     }
     let tree = Tree::read(&project.dir, skipped, control)?.complete()?;
-    let file = PathBuf::from(format!("{name}.uproject"));
-    let source = Path::new(project.file.file_name().unwrap_or_default());
-    let key = paths::key(&file);
-    if tree
-        .files
-        .iter()
-        .any(|item| item.path != source && paths::key(&item.path) == key)
-    {
-        return Err(exists(&project.dir.join(file)));
-    }
+    let (source, renamed, result_path) = match project.family {
+        EngineFamily::Unreal => {
+            let file = PathBuf::from(format!("{name}.uproject"));
+            let source = PathBuf::from(project.file.file_name().unwrap_or_default());
+            let key = paths::key(&file);
+            if tree
+                .files
+                .iter()
+                .any(|item| item.path != source && paths::key(&item.path) == key)
+            {
+                return Err(exists(&project.dir.join(file)));
+            }
+            (source, file.clone(), target.join(file))
+        }
+        EngineFamily::Godot => (PathBuf::new(), PathBuf::new(), target.join("project.godot")),
+        EngineFamily::Unity => (PathBuf::new(), PathBuf::new(), target.clone()),
+    };
     let partial = target.with_file_name(format!("{name}.{}.partial", process::id()));
     fs::create_dir(&partial).map_err(|error| Error::new(Code::FileWrite, &partial, error))?;
-    let copied = copy(&project.dir, &partial, &tree, source, &file, control).and_then(|()| {
+    let copied = copy(&project.dir, &partial, &tree, &source, &renamed, control).and_then(|()| {
         replace(&partial, &target).map_err(|error| Error::new(Code::FileWrite, &target, error))
     });
     if let Err(error) = copied {
@@ -114,7 +124,7 @@ pub(crate) fn copy_project(
         return Err(error);
     }
     Ok(Copied {
-        path: target.join(file),
+        path: result_path,
         files: tree.files.len(),
         size: tree.size,
         skipped: tree.links,
@@ -138,7 +148,7 @@ fn copy(
         control.check()?;
         let path = from.join(&file.path);
         control.report(done, tree.size, &path);
-        let target = if file.path == source {
+        let target = if !source.as_os_str().is_empty() && file.path == source {
             renamed
         } else {
             &file.path
@@ -167,7 +177,8 @@ pub fn delete_project(project: &Path, control: &Control) -> Result<(), Error> {
         &control.cancel,
         &|count, path| control.report(count as u64, 0, path),
         &|directory, entries, build| {
-            let other = directory != project.dir && entries.iter().any(|entry| entry.is_project());
+            let other =
+                directory != project.dir && !detected_projects(directory, entries).is_empty();
             if other || build.is_some() {
                 *nested.lock().unwrap() = Some(directory.to_path_buf());
             }
@@ -254,30 +265,7 @@ pub fn measure_size(store: &Store, project: &str, control: &Control) -> Result<u
 
 pub fn project_stats(project: &Path, control: &Control) -> Result<Stats, Error> {
     let project = ProjectDir::open(project)?;
-    let mut stats = Stats::default();
-    for folder in ["Content", "Source"] {
-        let folder = project.inside(folder)?;
-        if !folder.is_dir() {
-            continue;
-        }
-        for file in Tree::read(&folder, &[], control)?.files {
-            let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-            let extension = file.path.extension().unwrap_or_default().to_string_lossy();
-            match &*extension.to_lowercase() {
-                "uasset" => {
-                    stats.assets += 1;
-                    if name.starts_with("BP_") || name.contains("Blueprint") {
-                        stats.blueprints += 1;
-                    }
-                }
-                "umap" => stats.maps += 1,
-                "cpp" => stats.cpp += 1,
-                "h" => stats.headers += 1,
-                _ => {}
-            }
-        }
-    }
-    Ok(stats)
+    engines::adapter(project.family).project_stats(&project, control)
 }
 
 #[cfg(test)]

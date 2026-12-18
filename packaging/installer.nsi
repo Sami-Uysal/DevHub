@@ -7,37 +7,35 @@ SetCompressor /SOLID lzma
 !include LogicLib.nsh
 !include FileFunc.nsh
 
-!define EXE "UnrealHub.exe"
-!define UNINSTALLER "Uninstall UnrealHub.exe"
+!define EXE "DevHub.exe"
+!define UNINSTALLER "Uninstall DevHub.exe"
 !define NOTICES "THIRD-PARTY-LICENSES.txt"
-!define REPOSITORY "https://github.com/Sami-Uysal/UnrealHub"
-!define OLD_APP_GUID "25130afb-cdb0-512a-9dde-cafa8326ce4a"
-!define KEY "Software\${OLD_APP_GUID}"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_APP_GUID}"
-!define DEFAULT_DIR "$LOCALAPPDATA\Programs\UnrealHub"
+!define REPOSITORY "https://github.com/Sami-Uysal/DevHub"
+!define APP_GUID "7d8e4b3a-5c1f-4e92-a6d0-8b2f1c9e3a4d"
+!define KEY "Software\${APP_GUID}"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_GUID}"
+!define DEFAULT_DIR "$LOCALAPPDATA\Programs\DevHub"
 
-Name "UnrealHub"
+Name "DevHub"
 OutFile "${OUT}"
 InstallDir "${DEFAULT_DIR}"
-BrandingText "UnrealHub ${VERSION}"
+BrandingText "DevHub ${VERSION}"
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
 VIProductVersion "${FILE_VERSION}"
-VIAddVersionKey ProductName "UnrealHub"
+VIAddVersionKey ProductName "DevHub"
 VIAddVersionKey ProductVersion "${VERSION}"
 VIAddVersionKey FileVersion "${VERSION}"
-VIAddVersionKey FileDescription "UnrealHub Setup"
+VIAddVersionKey FileDescription "DevHub Setup"
 VIAddVersionKey CompanyName "Sami Uysal"
 VIAddVersionKey LegalCopyright "Copyright (c) 2024 Sami Uysal, MIT License"
 
 Var OldDir
-Var AllUsersDir
 Var Updated
 Var ForceRun
 Var MenuDir
 Var DesktopDir
-Var Local
 
 !ifdef TEST
   Var Test
@@ -100,16 +98,14 @@ Var Local
   !insertmacro HasOption "--updated" $Updated
   StrCpy $MenuDir "$SMPROGRAMS"
   StrCpy $DesktopDir "$DESKTOP"
-  StrCpy $Local "$LOCALAPPDATA"
   !ifdef TEST
-    ReadEnvStr $Test UNREALHUB_TEST
+    ReadEnvStr $Test DEVHUB_TEST
     ${If} $Test == ""
       SetErrorLevel 3
       Quit
     ${EndIf}
     StrCpy $MenuDir "$Test\menu"
     StrCpy $DesktopDir "$Test\desktop"
-    StrCpy $Local "$Test\local"
   !endif
 !macroend
 
@@ -129,18 +125,15 @@ Var Local
 !insertmacro MUI_LANGUAGE "Turkish"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-LangString AppSection ${LANG_ENGLISH} "UnrealHub (required)"
-LangString AppSection ${LANG_TURKISH} "UnrealHub (gerekli)"
-LangString AppSection ${LANG_SIMPCHINESE} "UnrealHub（必需）"
+LangString AppSection ${LANG_ENGLISH} "DevHub (required)"
+LangString AppSection ${LANG_TURKISH} "DevHub (gerekli)"
+LangString AppSection ${LANG_SIMPCHINESE} "DevHub（必需）"
 LangString DesktopSection ${LANG_ENGLISH} "Desktop shortcut"
 LangString DesktopSection ${LANG_TURKISH} "Masaüstü kısayolu"
 LangString DesktopSection ${LANG_SIMPCHINESE} "桌面快捷方式"
-LangString Running ${LANG_ENGLISH} "UnrealHub is still running. Quit it from its window or tray icon, then try again."
-LangString Running ${LANG_TURKISH} "UnrealHub hâlâ çalışıyor. Penceresinden veya tepsi simgesinden çıkın, sonra yeniden deneyin."
-LangString Running ${LANG_SIMPCHINESE} "UnrealHub 仍在运行。请从窗口或托盘图标退出，然后重试。"
-LangString OldFailed ${LANG_ENGLISH} "The previous version could not be removed, so the installation was stopped."
-LangString OldFailed ${LANG_TURKISH} "Önceki sürüm kaldırılamadı, bu yüzden kurulum durduruldu."
-LangString OldFailed ${LANG_SIMPCHINESE} "无法移除旧版本，安装已停止。"
+LangString Running ${LANG_ENGLISH} "DevHub is still running. Quit it from its window or tray icon, then try again."
+LangString Running ${LANG_TURKISH} "DevHub hâlâ çalışıyor. Penceresinden veya tepsi simgesinden çıkın, sonra yeniden deneyin."
+LangString Running ${LANG_SIMPCHINESE} "DevHub 仍在运行。请从窗口或托盘图标退出，然后重试。"
 LangString WriteFailed ${LANG_ENGLISH} "The program files could not be written to this folder:"
 LangString WriteFailed ${LANG_TURKISH} "Program dosyaları bu klasöre yazılamadı:"
 LangString WriteFailed ${LANG_SIMPCHINESE} "无法将程序文件写入此文件夹："
@@ -215,24 +208,6 @@ Section "$(AppSection)" AppSectionId
     Call Fail
   ${EndIf}
 
-  ${If} $OldDir != ""
-  ${AndIf} ${FileExists} "$OldDir\resources\app.asar"
-    Delete "$INSTDIR\${EXE}.new"
-    SetOutPath "$PLUGINSDIR"
-    ClearErrors
-    CopyFiles /SILENT "$OldDir\${UNINSTALLER}" "$PLUGINSDIR\old-uninstaller.exe"
-    ExecWait '"$PLUGINSDIR\old-uninstaller.exe" /S /KEEP_APP_DATA /currentuser --keep-shortcuts --updated _?=$OldDir' $0
-    ${If} ${Errors}
-    ${OrIf} $0 != 0
-      Push "$(OldFailed)"
-      Call Fail
-    ${EndIf}
-    Delete "$Local\unreal-hub-updater\installer.exe"
-    ClearErrors
-    SetOutPath "$INSTDIR"
-    File "/oname=${EXE}.new" "${APP}"
-  ${EndIf}
-
   Delete "$INSTDIR\${EXE}"
   ClearErrors
   Rename "$INSTDIR\${EXE}.new" "$INSTDIR\${EXE}"
@@ -244,19 +219,10 @@ Section "$(AppSection)" AppSectionId
     Call Fail
   ${EndIf}
 
-  ${If} $AllUsersDir != ""
-  ${AndIf} ${FileExists} "$AllUsersDir\resources\app.asar"
-    !ifdef TEST
-      WriteINIStr "$Test\registry.ini" "elevated" "uninstall" "$AllUsersDir"
-    !else
-      ExecShellWait "runas" "$AllUsersDir\${UNINSTALLER}" "/S /KEEP_APP_DATA /allusers --updated"
-    !endif
-  ${EndIf}
-
   ${WriteText} "${KEY}" "InstallLocation" "$INSTDIR"
   ${WriteText} "${KEY}" "KeepShortcuts" "true"
-  ${WriteText} "${KEY}" "ShortcutName" "UnrealHub"
-  ${WriteText} "${UNINSTALL_KEY}" "DisplayName" "UnrealHub"
+  ${WriteText} "${KEY}" "ShortcutName" "DevHub"
+  ${WriteText} "${UNINSTALL_KEY}" "DisplayName" "DevHub"
   ${WriteText} "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   ${WriteText} "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${EXE},0"
   ${WriteText} "${UNINSTALL_KEY}" "Publisher" "Sami Uysal"
@@ -272,12 +238,12 @@ Section "$(AppSection)" AppSectionId
   ${WriteNumber} "${UNINSTALL_KEY}" "EstimatedSize" $0
 
   CreateDirectory "$MenuDir"
-  CreateShortcut "$MenuDir\UnrealHub.lnk" "$INSTDIR\${EXE}"
+  CreateShortcut "$MenuDir\DevHub.lnk" "$INSTDIR\${EXE}"
 SectionEnd
 
 Section "$(DesktopSection)" DesktopSectionId
   CreateDirectory "$DesktopDir"
-  CreateShortcut "$DesktopDir\UnrealHub.lnk" "$INSTDIR\${EXE}"
+  CreateShortcut "$DesktopDir\DevHub.lnk" "$INSTDIR\${EXE}"
 SectionEnd
 
 Section "-run"
@@ -291,7 +257,7 @@ Function .onInit
   InitPluginsDir
   !insertmacro Prepare
   !insertmacro HasOption "--force-run" $ForceRun
-  System::Call 'kernel32::CreateMutex(p0, i0, t"${OLD_APP_GUID}") p.r0 ?e'
+  System::Call 'kernel32::CreateMutex(p0, i0, t"${APP_GUID}") p.r0 ?e'
   Pop $0
   ${If} $0 = 183
     SetErrorLevel 2
@@ -301,7 +267,6 @@ Function .onInit
   IntOp $0 $0 / 2
   SectionSetSize ${AppSectionId} $0
   ${ReadValue} $OldDir HKCU "${KEY}" "InstallLocation"
-  ${ReadValue} $AllUsersDir HKLM "${KEY}" "InstallLocation"
   ${If} $INSTDIR == "${DEFAULT_DIR}"
   ${AndIf} $OldDir != ""
     StrCpy $INSTDIR $OldDir
@@ -312,7 +277,7 @@ Function .onInit
     ${EndIf}
   !endif
   ${If} $OldDir != ""
-  ${AndIfNot} ${FileExists} "$DesktopDir\UnrealHub.lnk"
+  ${AndIfNot} ${FileExists} "$DesktopDir\DevHub.lnk"
     !insertmacro UnselectSection ${DesktopSectionId}
   ${EndIf}
 FunctionEnd
@@ -333,8 +298,8 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   !insertmacro HasOption "--keep-shortcuts" $0
   ${If} $0 == 0
-    Delete "$MenuDir\UnrealHub.lnk"
-    Delete "$DesktopDir\UnrealHub.lnk"
+    Delete "$MenuDir\DevHub.lnk"
+    Delete "$DesktopDir\DevHub.lnk"
   ${EndIf}
   ${DeleteKey} "${UNINSTALL_KEY}"
   ${DeleteKey} "${KEY}"

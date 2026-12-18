@@ -1,5 +1,10 @@
 mod mock;
 
+use dev_hub::{
+    Code,
+    jobs::Control,
+    update::{Release, Updates},
+};
 use mock::{Answer, Server, noise};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -7,19 +12,14 @@ use std::{
     fs,
     sync::{Arc, Mutex},
 };
-use unreal_hub::{
-    Code,
-    jobs::Control,
-    update::{Release, Updates},
-};
 
-const LIST: &str = "/repos/Sami-Uysal/UnrealHub/releases";
+const LIST: &str = "/repos/Sami-Uysal/DevHub/releases";
 
 fn serve(answer: impl Fn(u16) -> Answer + Send + Sync + 'static) -> Server {
     let port = Arc::new(Mutex::new(0));
     let own = port.clone();
     let server = Server::start(move |call| {
-        assert!(call.agent.starts_with("UnrealHub/"));
+        assert!(call.agent.starts_with("DevHub/"));
         assert_eq!(call.authorization, "");
         let port = *own.lock().unwrap();
         match &*call.path {
@@ -47,7 +47,7 @@ fn release(tag: &str, port: u16, path: &str) -> Value {
         "assets": [
             {"name": "latest.yml", "size": 1, "digest": null},
             {
-                "name": format!("UnrealHub-Setup-{}.exe", &tag[1..]),
+                "name": format!("DevHub-Setup-{}.exe", &tag[1..]),
                 "size": 50_000,
                 "digest": format!("sha256:{hash}"),
                 "browser_download_url": format!("http://127.0.0.1:{port}{path}"),
@@ -96,7 +96,7 @@ fn an_installer_without_a_hash_is_not_used() {
             release["assets"][1][change] = match change {
                 "digest" => "sha256:12".into(),
                 "size" => (1u64 << 40).into(),
-                "name" => "../UnrealHub-Setup-3.0.0.exe".into(),
+                "name" => "../DevHub-Setup-3.0.0.exe".into(),
                 _ => Value::Null,
             };
             Answer::json(json!([release]))
@@ -142,7 +142,7 @@ fn only_an_intact_installer_is_written() {
         updates.download(&found.version, &installer, data.path(), &control)
     };
     let file = get("/moved", |_| {}, false).unwrap();
-    assert_eq!(file, folder.join("UnrealHub-Setup-3.0.0.exe"));
+    assert_eq!(file, folder.join("DevHub-Setup-3.0.0.exe"));
     assert_eq!(fs::read(&file).unwrap(), noise(1, 50_000));
 
     type Case = (&'static str, fn(&mut Release), bool, Code);

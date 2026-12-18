@@ -99,6 +99,9 @@ impl Item {
     }
 
     pub fn folder(&self) -> String {
+        if self.project.family.is_dir_project() {
+            return self.path.clone();
+        }
         let path = &self.project.path;
         path.parent().unwrap_or(path).to_string_lossy().into_owned()
     }
@@ -272,7 +275,7 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect::{EngineKind, Source, Thumbnail, Version};
+    use crate::detect::{EngineFamily, EngineKind, Source, Thumbnail, Version};
 
     #[test]
     fn scan_cache_and_settings_survive_a_round_trip() {
@@ -288,6 +291,7 @@ mod tests {
                 last_modified: 12.25,
                 thumbnail: Some(Thumbnail::Data("data:image/png;base64,AA".into())),
                 launch_profiles: Vec::new(),
+                family: EngineFamily::Unreal,
             }],
             engines: vec![Engine {
                 path: r"C:\UE_5.7".into(),
@@ -297,6 +301,7 @@ mod tests {
                 sources: vec![Source::LauncherV2],
                 incomplete: false,
                 needs_repair: true,
+                family: EngineFamily::Unreal,
             }],
             engine_sizes: BTreeMap::from([("x".into(), 7)]),
         };

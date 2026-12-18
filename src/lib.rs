@@ -1,5 +1,7 @@
 pub mod backup;
+pub mod brand;
 pub mod detect;
+pub mod engines;
 pub mod epic;
 pub mod error;
 mod files;
@@ -19,6 +21,7 @@ pub mod ui;
 pub mod update;
 mod uproject;
 
+pub use engines::EngineFamily;
 pub use error::{Code, Error};
 pub use files::ProjectDir;
 pub use uproject::PluginReference;

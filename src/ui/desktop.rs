@@ -1,6 +1,7 @@
 use super::{App, Environment, dialogs, done, state::Item};
 use crate::{
-    backup, detect::Locations, i18n::I18n, library::Folders, store::Store, ui::state::Prelude,
+    backup, brand, detect::Locations, i18n::I18n, library::Folders, store::Store,
+    ui::state::Prelude,
 };
 use eframe::egui::{Context, ViewportBuilder, ViewportCommand, ViewportId};
 use rfd::FileDialog;
@@ -30,8 +31,8 @@ pub fn run(store: Store) -> Result<(), String> {
     let custom_frame = cfg!(windows);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("UnrealHub")
-            .with_app_id("unreal-hub")
+            .with_title(brand::NAME)
+            .with_app_id(brand::APP_ID)
             .with_icon(icon.unwrap_or_default())
             .with_decorations(!custom_frame)
             .with_inner_size([1440.0, 860.0])
@@ -51,11 +52,11 @@ pub fn run(store: Store) -> Result<(), String> {
         let mut app = App::new(ctx, store, prelude, environment);
         app.check_daily();
         app.tray = Tray::new(ctx, &app.text);
-        app.first_frame = env::var_os("UNREAL_HUB_TIMING").map(PathBuf::from);
+        app.first_frame = env::var_os(brand::TIMING_ENV).map(PathBuf::from);
         instance.show_when_asked(ctx.clone());
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
-    eframe::run_native("UnrealHub", options, Box::new(create)).map_err(|error| error.to_string())
+    eframe::run_native(brand::NAME, options, Box::new(create)).map_err(|error| error.to_string())
 }
 
 fn show_window(ctx: &Context) {
@@ -198,7 +199,7 @@ mod native {
     pub fn only_instance(dir: &Path) -> Option<Instance> {
         let mut hasher = DefaultHasher::new();
         crate::paths::key(dir).hash(&mut hasher);
-        let name = HSTRING::from(format!(r"Local\UnrealHub-{:x}", hasher.finish()));
+        let name = HSTRING::from(format!(r"Local\{}-{:x}", brand::NAME, hasher.finish()));
         unsafe {
             let event = CreateEventW(None, false, false, &name).ok();
             let exists = GetLastError() == ERROR_ALREADY_EXISTS;
@@ -245,7 +246,7 @@ mod native {
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
-                .with_tooltip("UnrealHub")
+                .with_tooltip(brand::NAME)
                 .with_icon(icon)
                 .build()
                 .ok()?;

@@ -176,9 +176,9 @@ mod tests {
     fn looks_up_with_english_fallback() {
         let mut i18n = I18n::new("tr-TR");
         assert_eq!(i18n.code(), "tr");
-        assert_ne!(i18n.t("tray.quit"), "Quit UnrealHub");
+        assert_ne!(i18n.t("tray.quit"), "Quit DevHub");
         i18n.strings.remove("tray.quit");
-        assert_eq!(i18n.t("tray.quit"), "Quit UnrealHub");
+        assert_eq!(i18n.t("tray.quit"), "Quit DevHub");
         assert_eq!(i18n.t("no.such.key"), "no.such.key");
         assert_eq!(match_language("zh_cn"), "zh-CN");
         assert_eq!(match_language("zh-TW"), "zh-CN");

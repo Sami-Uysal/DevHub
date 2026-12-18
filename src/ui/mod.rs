@@ -659,14 +659,14 @@ impl App {
         ui.painter().text(
             tile.center(),
             Align2::CENTER_CENTER,
-            "U",
+            crate::brand::MARK,
             font(21.0, Weight::Bold),
             theme::TEXT,
         );
         ui.painter().text(
             pos2(rect.left() + 68.0, tile.center().y),
             Align2::LEFT_CENTER,
-            "UnrealHub",
+            crate::brand::NAME,
             font(17.0, Weight::Semibold),
             theme::TEXT,
         );

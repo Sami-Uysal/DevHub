@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const WORK: &str = "Saved/UnrealHub";
+const WORK: &str = crate::brand::WORK_DIR;
 const PREFIX: &str = "install-";
 const LOCK: &str = "install.lock";
 const JOURNAL: &str = "journal.json";
@@ -89,10 +89,14 @@ pub fn plan_install(
     let data = inside(&item.path, Path::new(DATA))?;
     let (source, base, root) = match (kind, &target) {
         (Kind::AssetPack, InstallTarget::Project(project)) => {
-            ("Content", "Content", ProjectDir::open(project)?.dir)
+            let project = ProjectDir::open(project)?;
+            project.require_unreal()?;
+            ("Content", "Content", project.dir)
         }
         (Kind::CodePlugin, InstallTarget::Project(project)) => {
-            ("Engine/Plugins", "Plugins", ProjectDir::open(project)?.dir)
+            let project = ProjectDir::open(project)?;
+            project.require_unreal()?;
+            ("Engine/Plugins", "Plugins", project.dir)
         }
         (Kind::CodePlugin, InstallTarget::Engine(engine)) => {
             let engine = paths::absolute(engine);
@@ -243,7 +247,11 @@ fn install_project(plan: &InstallPlan, name: &str, control: &Control) -> Result<
         .map_err(|error| Error::new(Code::FileRead, &plan.source, error))?
         .flatten()
     {
-        projects.extend(ProjectDir::open(entry.path()));
+        projects.extend(
+            ProjectDir::open(entry.path())
+                .into_iter()
+                .filter(|project| project.family == crate::EngineFamily::Unreal),
+        );
     }
     let [project] = &projects[..] else {
         let detail = "expected one .uproject file";

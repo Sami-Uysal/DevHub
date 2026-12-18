@@ -1,6 +1,7 @@
 use crate::{
     Code, Error,
     detect::{Engine, Locations, Resolver, association, find_editor},
+    engines,
     files::ProjectDir,
 };
 use std::{
@@ -93,8 +94,7 @@ fn add_argument(command: &mut Command, argument: &str) {
 
 pub fn logs_folder(project: &Path) -> Result<PathBuf, Error> {
     let project = ProjectDir::open(project)?;
-    let logs = project.dir.join("Saved").join("Logs");
-    Ok(if logs.is_dir() { logs } else { project.dir })
+    Ok(engines::adapter(project.family).logs_folder(&project))
 }
 
 pub fn open(path: &Path) -> Result<(), Error> {

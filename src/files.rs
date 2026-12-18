@@ -1,5 +1,6 @@
 use crate::{
     Code, Error,
+    engines::EngineFamily,
     jobs::Control,
     paths,
     text::{self, Encoding},
@@ -12,40 +13,98 @@ use std::{
     time::Duration,
 };
 
-pub(crate) const GENERATED: &[&str] = &[
-    "intermediate",
-    "saved",
-    "deriveddatacache",
-    "binaries",
-    ".git",
-    ".vs",
-];
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectDir {
+    pub family: EngineFamily,
+    pub path: PathBuf,
     pub file: PathBuf,
     pub dir: PathBuf,
 }
 
 impl ProjectDir {
     pub fn open(project: impl AsRef<Path>) -> Result<Self, Error> {
-        let file = paths::absolute(project);
-        let refuse = |detail: &str| Error::new(Code::NotProject, &file, detail);
-        let named = file
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("uproject"));
-        if !named || file.components().any(|part| part == Component::ParentDir) {
-            return Err(refuse("not a .uproject path"));
+        let target = paths::absolute(project);
+        let refuse = |detail: &str| Error::new(Code::NotProject, &target, detail);
+        if target.components().any(|part| part == Component::ParentDir) {
+            return Err(refuse("not a project path"));
         }
-        if !fs::symlink_metadata(&file).is_ok_and(|item| item.is_file()) {
+        let Ok(metadata) = fs::symlink_metadata(&target) else {
             return Err(refuse("project file is missing"));
+        };
+        if metadata.is_file() {
+            let dir = target
+                .parent()
+                .filter(|dir| dir.parent().is_some())
+                .ok_or_else(|| refuse("project is in a drive root"))?
+                .to_path_buf();
+            let name = target.file_name().unwrap_or_default().to_string_lossy();
+            let unreal = target
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("uproject"));
+            if unreal {
+                return Ok(Self::of(EngineFamily::Unreal, target.clone(), target, dir));
+            }
+            if name.eq_ignore_ascii_case("project.godot") {
+                return Ok(Self::of(EngineFamily::Godot, target.clone(), target, dir));
+            }
+            let settings = dir
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("ProjectSettings"));
+            let linked = fs::symlink_metadata(&dir).is_ok_and(|item| item.is_symlink());
+            if name.eq_ignore_ascii_case("ProjectVersion.txt")
+                && settings
+                && !linked
+                && let Some(root) = dir.parent().filter(|root| root.parent().is_some())
+            {
+                let root = root.to_path_buf();
+                return Ok(Self::of(EngineFamily::Unity, root.clone(), target, root));
+            }
+            return Err(refuse("not a project file"));
         }
-        let dir = file
-            .parent()
-            .filter(|dir| dir.parent().is_some())
-            .ok_or_else(|| refuse("project is in a drive root"))?
-            .to_path_buf();
-        Ok(Self { file, dir })
+        if fs::metadata(&target).is_ok_and(|item| item.is_dir()) && target.parent().is_some() {
+            if Self::is_unity_dir(&target) {
+                let version = target.join("ProjectSettings").join("ProjectVersion.txt");
+                return Ok(Self::of(
+                    EngineFamily::Unity,
+                    target.clone(),
+                    version,
+                    target,
+                ));
+            }
+            let godot = target.join("project.godot");
+            if fs::symlink_metadata(&godot).is_ok_and(|item| item.is_file()) {
+                return Ok(Self::of(EngineFamily::Godot, godot.clone(), godot, target));
+            }
+        }
+        Err(refuse("not a project path"))
+    }
+
+    fn of(family: EngineFamily, path: PathBuf, file: PathBuf, dir: PathBuf) -> Self {
+        Self {
+            family,
+            path,
+            file,
+            dir,
+        }
+    }
+
+    pub fn is_unity_dir(dir: &Path) -> bool {
+        let settings = dir.join("ProjectSettings");
+        fs::symlink_metadata(&settings).is_ok_and(|item| item.is_dir())
+            && fs::symlink_metadata(settings.join("ProjectVersion.txt"))
+                .is_ok_and(|item| item.is_file())
+    }
+
+    pub fn require_unreal(&self) -> Result<(), Error> {
+        if self.family == EngineFamily::Unreal {
+            Ok(())
+        } else {
+            Err(Error::new(
+                Code::NotProject,
+                &self.path,
+                "not an Unreal project",
+            ))
+        }
     }
 
     pub fn inside(&self, relative: impl AsRef<Path>) -> Result<PathBuf, Error> {

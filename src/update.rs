@@ -1,5 +1,5 @@
 use crate::{
-    Code, Error,
+    Code, Error, brand,
     epic::http::{Allowed, Http, Request, detached},
     jobs::Control,
 };
@@ -12,7 +12,6 @@ use std::{
 };
 
 pub const RUNNING: &str = env!("CARGO_PKG_VERSION");
-const REPOSITORY: &str = "Sami-Uysal/UnrealHub";
 const LIMIT: u64 = 200 << 20;
 const GITHUB: Allowed = Allowed {
     domains: &[],
@@ -66,7 +65,11 @@ impl Updates {
     }
 
     pub fn check(&self, control: &Control) -> Result<Option<Release>, Error> {
-        let url = format!("{}/repos/{REPOSITORY}/releases?per_page=30", self.api);
+        let url = format!(
+            "{}/repos/{}/releases?per_page=30",
+            self.api,
+            brand::REPOSITORY
+        );
         let reply = self.http.call(&Request::get("releases", url), control);
         let reply = reply.map_err(refused)?;
         let releases = reply.json().map_err(refused)?;
@@ -123,13 +126,15 @@ impl Updates {
 }
 
 pub fn page(version: &str) -> String {
-    format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")
+    format!(
+        "https://github.com/{}/releases/tag/v{version}",
+        brand::REPOSITORY
+    )
 }
 
 pub fn installed() -> bool {
     cfg!(windows)
-        && env::current_exe()
-            .is_ok_and(|exe| exe.with_file_name("Uninstall UnrealHub.exe").is_file())
+        && env::current_exe().is_ok_and(|exe| exe.with_file_name(brand::UNINSTALLER).is_file())
 }
 
 pub fn discard(data: &Path) {
@@ -150,7 +155,7 @@ fn folder(data: &Path) -> PathBuf {
 }
 
 fn file_name(version: &str) -> String {
-    format!("UnrealHub-Setup-{version}.exe")
+    brand::setup_file(version)
 }
 
 fn refused(error: Error) -> Error {

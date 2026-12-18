@@ -1,3 +1,11 @@
+use dev_hub::{
+    Code, EngineFamily, ProjectDir,
+    detect::{
+        Cancel, EngineKind, Event, Locations, Project, ProjectInput, ProjectScan, Read, Reporter,
+        Resolver, Source, SourceState, Thumbnail, find_editor, scan_engines, scan_projects,
+    },
+    store::{self, BACKUP_DIR, Config, Store, StoredProject},
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -6,14 +14,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tempfile::TempDir;
-use unreal_hub::{
-    Code,
-    detect::{
-        Cancel, EngineKind, Event, Locations, Project, ProjectInput, ProjectScan, Read, Reporter,
-        Resolver, Source, SourceState, Thumbnail, find_editor, scan_engines, scan_projects,
-    },
-    store::{self, BACKUP_DIR, Config, Store},
-};
 
 fn write(path: impl AsRef<Path>, contents: impl ToString) {
     let path = path.as_ref();
@@ -23,7 +23,7 @@ fn write(path: impl AsRef<Path>, contents: impl ToString) {
 
 fn temp() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = unreal_hub::paths::canonical(dir.path());
+    let path = dev_hub::paths::canonical(dir.path());
     (dir, path)
 }
 
@@ -593,5 +593,141 @@ fn remembers_only_engines_the_plugin_cannot_see() {
     assert_eq!(
         config.engine_paths,
         [&parent, &engines[1], &engines[2]].map(|path| path.to_str().unwrap().to_string())
+    );
+}
+
+#[test]
+fn seeds_new_store_from_legacy_without_touching_tokens_or_existing_data() {
+    let (_guard, root) = temp();
+    let legacy = root.join("unreal-hub");
+    let fresh = root.join("dev-hub");
+    write(
+        legacy.join("config.json"),
+        r#"{"projectPaths":["D:\\Games"]}"#,
+    );
+    write(
+        legacy.join("favorites.json"),
+        r#"["D:\\Games\\A.uproject"]"#,
+    );
+    write(
+        legacy.join("epic_token.json"),
+        r#"{"refresh_token":"secret"}"#,
+    );
+    write(legacy.join("epic_token.dat"), "encrypted");
+    write(legacy.join("scan-cache.json"), r#"{"projects":[]}"#);
+    write(legacy.join("backup-before-2.0/favorites.json"), "[]");
+
+    let store = Store::new(&fresh);
+    store.seed_from(&legacy);
+    assert_eq!(
+        store.read(&store::CONFIG).unwrap().project_paths,
+        [r"D:\Games"]
+    );
+    assert_eq!(
+        store.read(&store::FAVORITES).unwrap(),
+        [r"D:\Games\A.uproject"]
+    );
+    assert!(!fresh.join("epic_token.json").exists());
+    assert!(!fresh.join("epic_token.dat").exists());
+    assert!(!fresh.join("scan-cache.json").exists());
+    assert!(!fresh.join("backup-before-2.0").exists());
+    assert!(legacy.join("epic_token.json").is_file());
+
+    store.toggle_favorite(r"D:\Games\B.uproject").unwrap();
+    store.seed_from(&legacy);
+    assert_eq!(
+        store.read(&store::FAVORITES).unwrap(),
+        [r"D:\Games\A.uproject", r"D:\Games\B.uproject"]
+    );
+}
+
+#[test]
+fn projects_json_keeps_backward_compatibility_and_stores_non_unreal_families() {
+    let (_guard, dir) = temp();
+    let store = Store::new(&dir);
+    write(
+        dir.join("projects.json"),
+        json!([{"id": "a", "name": "A", "path": "C:\\A.uproject", "version": "5.7", "lastModified": 1}]),
+    );
+    let loaded = store.read(&store::PROJECTS).unwrap();
+    assert_eq!(loaded[0].family, EngineFamily::Unreal);
+
+    store
+        .update(&store::PROJECTS, |items| {
+            items[0].name = "A2".into();
+            items.push(StoredProject {
+                id: "b".into(),
+                name: "B".into(),
+                path: "C:\\Godot\\project.godot".into(),
+                version: "4.3".into(),
+                family: EngineFamily::Godot,
+                ..StoredProject::default()
+            });
+            items.push(StoredProject {
+                id: "c".into(),
+                name: "C".into(),
+                path: "C:\\Unity".into(),
+                version: "2022.3.10f1".into(),
+                family: EngineFamily::Unity,
+                ..StoredProject::default()
+            });
+        })
+        .unwrap();
+
+    let raw: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("projects.json")).unwrap()).unwrap();
+    assert!(raw[0].get("family").is_none());
+    assert_eq!(raw[1]["family"], "godot");
+    assert_eq!(raw[2]["family"], "unity");
+}
+
+#[test]
+fn scans_unreal_unity_and_godot_projects_and_prunes_engine_caches() {
+    let (_guard, root) = temp();
+    let folder = root.join("Workspace");
+    let unreal = folder.join("Alpha/Alpha.uproject");
+    let godot = folder.join("Beta/project.godot");
+    let unity = folder.join("Gamma");
+    write(&unreal, json!({"EngineAssociation": "5.7"}));
+    write(
+        &godot,
+        "config_version=5\n[application]\nconfig/name=\"Beta\"\nconfig/features=PackedStringArray(\"4.3\", \"Forward Plus\")\n",
+    );
+    write(
+        folder.join("Beta/.godot/imported/project.godot"),
+        "config_version=5\n",
+    );
+    write(
+        unity.join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 2022.3.10f1\n",
+    );
+    write(
+        unity.join("Library/Nested/ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 2022.3.10f1\n",
+    );
+    let _ = ProjectDir::open(&unity).unwrap();
+
+    let scan = projects_in(&[&folder]);
+    assert_eq!(scan.projects.len(), 3);
+    let by_family = |family: EngineFamily| {
+        scan.projects
+            .iter()
+            .find(|project| project.family == family)
+            .unwrap()
+    };
+    assert_eq!(by_family(EngineFamily::Unreal).path, unreal);
+    assert_eq!(
+        by_family(EngineFamily::Unreal).engine_version.as_deref(),
+        Some("5.7")
+    );
+    assert_eq!(by_family(EngineFamily::Godot).path, godot);
+    assert_eq!(
+        by_family(EngineFamily::Godot).engine_version.as_deref(),
+        Some("4.3")
+    );
+    assert_eq!(by_family(EngineFamily::Unity).path, unity);
+    assert_eq!(
+        by_family(EngineFamily::Unity).engine_version.as_deref(),
+        Some("2022.3.10f1")
     );
 }

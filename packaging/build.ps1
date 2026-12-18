@@ -11,19 +11,19 @@ $nsisVersion = '3.13'
 $nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
 
 $metadata = cargo metadata --format-version 1 --locked --filter-platform $triple | ConvertFrom-Json -Depth 64
-$version = ($metadata.packages | Where-Object name -eq 'unreal-hub').version
+$version = ($metadata.packages | Where-Object name -eq 'dev-hub').version
 $dist = Join-Path $PWD 'target/dist'
 $tools = Join-Path $PWD 'target/tools'
 $makensis = Join-Path $tools "nsis-$nsisVersion/makensis.exe"
 $notices = Join-Path $dist 'THIRD-PARTY-LICENSES.txt'
-$app = Join-Path $PWD 'target/release/unreal-hub.exe'
+$app = Join-Path $PWD 'target/release/dev-hub.exe'
 
 function Write-Notices {
     $packages = @{}
     $metadata.packages | ForEach-Object { $packages["$($_.name) $($_.version)"] = $_ }
     $used = cargo tree --locked -e normal --target $triple --prefix none --format '{p}' |
         ForEach-Object { if ($_ -match '^(\S+) v(\S+)') { "$($Matches[1]) $($Matches[2])" } } |
-        Where-Object { $_ -notlike 'unreal-hub *' } | Sort-Object -Unique
+        Where-Object { $_ -notlike 'dev-hub *' } | Sort-Object -Unique
     $texts = [ordered]@{}
     $lines = [Collections.Generic.List[string]]::new()
     $bare = [Collections.Generic.List[string]]::new()
@@ -59,7 +59,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     $texts[(Get-Content assets/Inter-LICENSE.txt -Raw).Trim() -replace "`r`n", "`n"] = @('Inter font')
     $texts[(Get-Content assets/Phosphor-LICENSE.txt -Raw).Trim() -replace "`r`n", "`n"] = @('Phosphor icons')
     $rule = '=' * 78
-    $output = [Text.StringBuilder]::new("UnrealHub $version includes the following third-party software.`n`n")
+    $output = [Text.StringBuilder]::new("DevHub $version includes the following third-party software.`n`n")
     [void]$output.Append("Inter font | OFL-1.1 | https://github.com/rsms/inter`n")
     [void]$output.Append("Phosphor icons | MIT | https://github.com/phosphor-icons/core`n")
     [void]$output.Append(($lines -join "`n") + "`n")
@@ -98,14 +98,14 @@ Write-Notices
 Get-Nsis
 
 if ($Test) {
-    $out = Join-Path $PWD 'target/test-installer/UnrealHub-Setup-test.exe'
+    $out = Join-Path $PWD 'target/test-installer/DevHub-Setup-test.exe'
     New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
     Build-Installer $out '/DTEST'
     return
 }
 
-$setupName = "UnrealHub-Setup-$version.exe"
-$portableName = "UnrealHub-Portable-$version.exe"
+$setupName = "DevHub-Setup-$version.exe"
+$portableName = "DevHub-Portable-$version.exe"
 $setup = Join-Path $dist $setupName
 Build-Installer $setup
 Copy-Item $app (Join-Path $dist $portableName)

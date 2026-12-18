@@ -1,4 +1,6 @@
 use crate::{
+    brand,
+    engines::EngineFamily,
     epic::Library,
     error::{Code, Error},
     files::{overwrite, replace},
@@ -17,6 +19,7 @@ use std::{
 
 pub const BACKUP_DIR: &str = "backup-before-2.0";
 const NOT_BACKED_UP: &str = "epic_token.json";
+const SEED_SKIPPED: [&str; 2] = ["epic_token.json", "scan-cache.json"];
 
 pub struct File<T> {
     pub name: &'static str,
@@ -130,6 +133,8 @@ pub struct StoredProject {
     pub thumbnail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_profiles: Option<Vec<LaunchProfile>>,
+    #[serde(default, skip_serializing_if = "EngineFamily::is_unreal")]
+    pub family: EngineFamily,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -198,7 +203,32 @@ impl Store {
     }
 
     pub fn default_dir() -> Option<PathBuf> {
-        paths::app_support().map(|dir| dir.join("unreal-hub"))
+        paths::app_support().map(|dir| dir.join(brand::DATA_DIR))
+    }
+
+    pub fn open_default() -> Option<Self> {
+        let store = Self::new(Self::default_dir()?);
+        if let Some(legacy) = paths::app_support().map(|dir| dir.join(brand::LEGACY_DATA_DIR)) {
+            store.seed_from(&legacy);
+        }
+        Some(store)
+    }
+
+    pub fn seed_from(&self, legacy: &Path) {
+        if self.dir.exists() || !legacy.is_dir() || fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        for entry in fs::read_dir(legacy).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let json = Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+            let skipped = SEED_SKIPPED.iter().any(|item| name == *item);
+            let file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            if json && file && !skipped {
+                let _ = fs::copy(entry.path(), self.dir.join(&name));
+            }
+        }
     }
 
     pub fn dir(&self) -> &Path {

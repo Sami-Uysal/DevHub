@@ -19,6 +19,7 @@ pub struct Uproject {
 
 impl Uproject {
     pub fn open(project: &ProjectDir) -> Result<Self, Error> {
+        project.require_unreal()?;
         let (file, text) = TextFile::open(project.file.clone())?;
         let project = Self { file, text };
         let value = project.value()?;

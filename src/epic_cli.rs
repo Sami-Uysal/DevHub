@@ -1,12 +1,4 @@
-use serde_json::{Value, json};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread,
-    time::Duration,
-};
-use unreal_hub::{
+use dev_hub::{
     Error,
     detect::Locations,
     epic::{
@@ -15,6 +7,14 @@ use unreal_hub::{
     },
     jobs::{Control, Job},
     store::Store,
+};
+use serde_json::{Value, json};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+    time::Duration,
 };
 
 pub fn run(store: Store, command: &[&str]) -> Result<Option<Value>, String> {
@@ -100,7 +100,7 @@ pub fn run(store: Store, command: &[&str]) -> Result<Option<Value>, String> {
 }
 
 fn missing(id: &str) -> Error {
-    Error::new(unreal_hub::Code::AssetMissing, id, "not in the library")
+    Error::new(dev_hub::Code::AssetMissing, id, "not in the library")
 }
 
 fn check_engine(
@@ -126,7 +126,7 @@ fn target(kind: Option<&Kind>, project: PathBuf) -> Result<InstallTarget, String
     if kind != Some(&Kind::CompleteProject) {
         return Ok(InstallTarget::Project(project));
     }
-    let project = unreal_hub::paths::absolute(project);
+    let project = dev_hub::paths::absolute(project);
     let name = project.file_stem().map(|name| name.to_string_lossy());
     let folder = project.parent();
     let same = folder

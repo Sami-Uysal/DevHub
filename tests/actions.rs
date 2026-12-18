@@ -1,16 +1,5 @@
-use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    process::Command,
-    thread,
-    time::Duration,
-};
-use tempfile::TempDir;
-use unreal_hub::{
-    Code, ProjectDir,
+use dev_hub::{
+    Code, EngineFamily, ProjectDir,
     backup::{backup_name, create_backup},
     detect::{Locations, ProjectInput, Reporter, find_editor, scan_engines, scan_projects},
     git,
@@ -25,6 +14,17 @@ use unreal_hub::{
     },
     store::{self, Store},
 };
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::Duration,
+};
+use tempfile::TempDir;
 
 const UPROJECT: &str = concat!(
     "{\r\n",
@@ -55,7 +55,7 @@ fn text(path: impl AsRef<Path>) -> String {
 
 fn temp() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = unreal_hub::paths::canonical(dir.path());
+    let path = dev_hub::paths::canonical(dir.path());
     (dir, path)
 }
 
@@ -118,7 +118,7 @@ fn files(root: &Path) -> Vec<String> {
     found
 }
 
-fn code<T: std::fmt::Debug>(result: Result<T, unreal_hub::Error>) -> Code {
+fn code<T: std::fmt::Debug>(result: Result<T, dev_hub::Error>) -> Code {
     result.unwrap_err().code
 }
 
@@ -713,7 +713,7 @@ fn git_command(dir: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-use unreal_hub::git::{Change, ChangeKind};
+use dev_hub::git::{Change, ChangeKind};
 
 #[test]
 fn works_with_a_git_repository() {
@@ -844,4 +844,105 @@ fn git_backup_stays_inside_the_project_folder() {
         "Game/Game.uproject"
     );
     assert!(git_command(&root, &["status", "--porcelain"]).contains("A  other.txt"));
+}
+
+#[test]
+fn opens_and_maintains_godot_and_unity_projects() {
+    let (_guard, root) = temp();
+    let control = Control::default();
+
+    let godot_dir = root.join("GodotGame");
+    let godot_file = godot_dir.join("project.godot");
+    write(&godot_file, "config_version=5\n");
+    write(godot_dir.join("scenes/main.tscn"), "[gd_scene]\n");
+    write(godot_dir.join(".godot/cache.bin"), "cache");
+    write(godot_dir.join(".import/tex.stex"), "import");
+
+    let unity_dir = root.join("UnityGame");
+    let unity_version = unity_dir.join("ProjectSettings/ProjectVersion.txt");
+    write(&unity_version, "m_EditorVersion: 2022.3.10f1\n");
+    write(unity_dir.join("Assets/Main.unity"), "%YAML 1.1\n");
+    write(unity_dir.join("Library/ArtifactDB"), "cache");
+    write(unity_dir.join("Temp/Lock"), "temp");
+    write(unity_dir.join("Logs/Editor.log"), "log");
+
+    let godot_opened = ProjectDir::open(&godot_dir).unwrap();
+    assert_eq!(godot_opened.family, EngineFamily::Godot);
+    assert_eq!(godot_opened.path, godot_file);
+    assert_eq!(ProjectDir::open(&godot_file).unwrap(), godot_opened);
+
+    let unity_opened = ProjectDir::open(&unity_dir).unwrap();
+    assert_eq!(unity_opened.family, EngineFamily::Unity);
+    assert_eq!(unity_opened.path, unity_dir);
+    assert_eq!(ProjectDir::open(&unity_version).unwrap(), unity_opened);
+
+    let plain = root.join("PlainFolder");
+    fs::create_dir_all(&plain).unwrap();
+    assert_eq!(code(ProjectDir::open(&plain)), Code::NotProject);
+
+    let outside_settings = root.join("OutsideSettings");
+    write(
+        outside_settings.join("ProjectVersion.txt"),
+        "m_EditorVersion: 2022.3.10f1\n",
+    );
+    let symlink_unity = root.join("LinkedUnity");
+    fs::create_dir_all(&symlink_unity).unwrap();
+    link(&outside_settings, &symlink_unity.join("ProjectSettings"));
+    assert_eq!(code(ProjectDir::open(&symlink_unity)), Code::NotProject);
+    assert_eq!(
+        code(ProjectDir::open(
+            symlink_unity.join("ProjectSettings/ProjectVersion.txt")
+        )),
+        Code::NotProject
+    );
+
+    assert_eq!(code(switch_engine(&godot_file, "4.3")), Code::NotProject);
+    assert_eq!(code(plugin_references(&unity_dir)), Code::NotProject);
+
+    let godot_copy = clone_project(&godot_file, "GodotCopy", &control).unwrap();
+    assert_eq!(godot_copy.path, root.join("GodotCopy/project.godot"));
+    assert!(root.join("GodotCopy/scenes/main.tscn").is_file());
+    assert!(!root.join("GodotCopy/.godot").exists());
+
+    let unity_copy = clone_project(&unity_dir, "UnityCopy", &control).unwrap();
+    assert_eq!(unity_copy.path, root.join("UnityCopy"));
+    assert!(root.join("UnityCopy/Assets/Main.unity").is_file());
+    assert!(!root.join("UnityCopy/Library").exists());
+
+    let godot_zip = root.join("godot-backup.zip");
+    create_backup(&godot_file, &godot_zip, &control).unwrap();
+    assert!(godot_zip.is_file());
+    let unity_zip = root.join("unity-backup.zip");
+    create_backup(&unity_dir, &unity_zip, &control).unwrap();
+    assert!(unity_zip.is_file());
+
+    clean_cache(&godot_file, &control).unwrap();
+    assert!(!godot_dir.join(".godot").exists() && !godot_dir.join(".import").exists());
+    assert!(godot_dir.join("scenes/main.tscn").is_file());
+
+    clean_cache(&unity_dir, &control).unwrap();
+    assert!(!unity_dir.join("Library").exists() && !unity_dir.join("Temp").exists());
+    assert!(unity_dir.join("Assets/Main.unity").is_file());
+
+    let store = Store::new(root.join("store"));
+    let unity_key = unity_dir.to_string_lossy().into_owned();
+    let measured = measure_size(&store, &unity_key, &control).unwrap();
+    assert!(measured > 0);
+    assert_eq!(cached_size(&store, &unity_key).unwrap(), Some(measured));
+
+    git::init(&godot_file, false).unwrap();
+    assert!(git::is_repository(&godot_file).unwrap());
+    assert!(
+        fs::read_to_string(godot_dir.join(".gitignore"))
+            .unwrap()
+            .contains(".godot/")
+    );
+
+    git::init(&unity_dir, false).unwrap();
+    assert!(git::is_repository(&unity_dir).unwrap());
+    assert!(
+        fs::read_to_string(unity_dir.join(".gitignore"))
+            .unwrap()
+            .contains("[Ll]ibrary/")
+    );
 }

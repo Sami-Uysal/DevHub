@@ -1,4 +1,4 @@
-use crate::{Code, Error, files::ProjectDir, jobs::Control};
+use crate::{Code, Error, engines, files::ProjectDir, jobs::Control};
 use serde::Serialize;
 use std::{
     fs,
@@ -7,33 +7,6 @@ use std::{
     process::{Command, Stdio},
 };
 
-const IGNORE: &str = "\
-/Binaries/
-/DerivedDataCache/
-/Intermediate/
-/Saved/
-/Plugins/**/Intermediate/
-.vs/
-*.sln
-*.slnx
-*.VC.db
-*.opensdf
-*.sdf
-*.suo
-";
-const LARGE_FILES: &str = "\
-*.uasset filter=lfs diff=lfs merge=lfs -text
-*.umap filter=lfs diff=lfs merge=lfs -text
-*.fbx filter=lfs diff=lfs merge=lfs -text
-*.png filter=lfs diff=lfs merge=lfs -text
-*.jpg filter=lfs diff=lfs merge=lfs -text
-*.tga filter=lfs diff=lfs merge=lfs -text
-*.psd filter=lfs diff=lfs merge=lfs -text
-*.exr filter=lfs diff=lfs merge=lfs -text
-*.hdr filter=lfs diff=lfs merge=lfs -text
-*.wav filter=lfs diff=lfs merge=lfs -text
-*.mp4 filter=lfs diff=lfs merge=lfs -text
-";
 const SHOWN_FILES: usize = 200;
 const UNFINISHED: [&str; 5] = [
     "MERGE_HEAD",
@@ -243,11 +216,14 @@ pub fn init(project: &Path, large_files: bool) -> Result<(), Error> {
             ..error
         });
     }
+    let template = engines::adapter(project.family).git_template();
     run(&project.dir, &["init"])?;
-    create(&ignore, IGNORE)?;
+    create(&ignore, template.gitignore)?;
     if large_files {
         run(&project.dir, &["lfs", "install", "--local"])?;
-        create(&attributes, LARGE_FILES)?;
+        if !template.gitattributes.is_empty() {
+            create(&attributes, template.gitattributes)?;
+        }
     }
     Ok(())
 }

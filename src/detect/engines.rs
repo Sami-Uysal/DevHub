@@ -1,4 +1,4 @@
-use super::{Locations, Read, Reporter, Source, SourceStatus, Version, walk::walk};
+use super::{EngineFamily, Locations, Read, Reporter, Source, SourceStatus, Version, walk::walk};
 use crate::{Code, Error, paths, text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,6 +60,8 @@ pub struct Engine {
     pub sources: Vec<Source>,
     pub incomplete: bool,
     pub needs_repair: bool,
+    #[serde(default)]
+    pub family: EngineFamily,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,6 +113,7 @@ impl Found {
             sources: vec![source],
             incomplete: candidate.incomplete,
             needs_repair: candidate.needs_repair,
+            family: EngineFamily::Unreal,
         };
         self.index.insert(key, self.engines.len());
         self.engines.push(engine.clone());

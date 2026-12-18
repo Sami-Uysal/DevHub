@@ -25,14 +25,14 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icon.ico")
-            .set("ProductName", "UnrealHub")
-            .set("FileDescription", "UnrealHub")
+            .set("ProductName", "DevHub")
+            .set("FileDescription", "DevHub")
             .set("CompanyName", "Sami Uysal")
             .set(
                 "LegalCopyright",
                 "Copyright (c) 2024 Sami Uysal, MIT License",
             )
-            .set("OriginalFilename", "UnrealHub.exe")
+            .set("OriginalFilename", "DevHub.exe")
             .compile()
             .unwrap();
     }

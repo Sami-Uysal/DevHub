@@ -94,7 +94,9 @@ pub fn engine_plugins(engine: &Path, reporter: &Reporter<Plugin>) -> (Vec<Plugin
 }
 
 pub fn project_plugins(project: &Path, reporter: &Reporter<Plugin>) -> (Vec<Plugin>, Vec<Error>) {
-    let folder = project.with_file_name("Plugins");
+    let folder = ProjectDir::open(project)
+        .map(|item| item.dir.join("Plugins"))
+        .unwrap_or_else(|_| project.with_file_name("Plugins"));
     scan(folder, PluginSource::Project, reporter)
 }
 

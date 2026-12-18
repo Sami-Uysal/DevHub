@@ -46,12 +46,14 @@ impl Store {
     }
 
     pub fn add_project(&self, path: &Path) -> Result<Config, Error> {
+        if let Ok(project) = ProjectDir::open(path) {
+            self.unhide_project(&project.path.to_string_lossy())?;
+            return self.add_folder(Folders::Projects, &project.dir);
+        }
         if path.is_dir() {
             return self.add_folder(Folders::Projects, path);
         }
-        let project = ProjectDir::open(path)?;
-        self.unhide_project(&project.file.to_string_lossy())?;
-        self.add_folder(Folders::Projects, &project.dir)
+        ProjectDir::open(path).map(|_| unreachable!())
     }
 
     pub fn edit_project(

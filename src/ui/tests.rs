@@ -464,6 +464,7 @@ fn demo_data(language: &str, count: usize) -> Prelude {
                 args: "-game -windowed".into(),
                 ..LaunchProfile::default()
             }],
+            family: crate::EngineFamily::Unreal,
         };
         let item = Item::new(project.clone());
         let size = (1 + index as u64 * 7 % 40) * 1_310_000_000;
@@ -536,6 +537,7 @@ fn demo_data(language: &str, count: usize) -> Prelude {
         sources: vec![source],
         incomplete: false,
         needs_repair: false,
+        family: crate::EngineFamily::Unreal,
     };
     let (installed, launcher) = (EngineKind::Installed, Source::LauncherV2);
     let mut engines = vec![
@@ -580,7 +582,7 @@ fn demo_with(builder: HarnessBuilder<App>, prelude: Prelude) -> Test {
         scan: false,
         custom_frame: true,
     };
-    let store = Store::new(std::env::temp_dir().join("unreal-hub-demo"));
+    let store = Store::new(std::env::temp_dir().join("dev-hub-demo"));
     let mut test = open(builder, store, prelude, environment);
     let app = test.state_mut();
     let items = app.projects.clone();
@@ -629,7 +631,7 @@ fn draw(test: &mut Test, folder: &Path, name: &str) {
 }
 
 fn screens_folder() -> PathBuf {
-    let folder = std::env::var_os("UNREAL_HUB_SCREENS").map_or_else(
+    let folder = std::env::var_os(crate::brand::SCREENS_ENV).map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/screens"),
         PathBuf::from,
     );
@@ -1715,7 +1717,7 @@ fn update_server() -> mock::Server {
             "tag_name": "v2.1.0",
             "body": "## Changes\n\n- **Faster** scan",
             "assets": [{
-                "name": "UnrealHub-Setup-2.1.0.exe",
+                "name": "DevHub-Setup-2.1.0.exe",
                 "size": 13,
                 "digest": "sha256:677c93aa613cf4ca6ad3b1083a7bbec27e691668a5eecb02e08a93ff55049589",
                 "browser_download_url": url,
@@ -1736,7 +1738,7 @@ fn an_update_is_downloaded_only_after_approval() {
     real.test.state_mut().check_daily();
     wait(&mut real.test, "check", |app| app.tasks.is_empty());
     assert!(real.test.state().dialog.is_none());
-    real.test.get_by_label("UnrealHub 2.1.0 is available.");
+    real.test.get_by_label("DevHub 2.1.0 is available.");
     real.test.state_mut().check_daily();
     real.test.run_steps(3);
     assert_eq!(server.count("/releases"), 1);

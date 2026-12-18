@@ -1,5 +1,15 @@
 mod mock;
 
+use dev_hub::{
+    Code, Error,
+    detect::{Locations, Reporter, scan_engines},
+    epic::{
+        Asset, Endpoints, Epic, InstallTarget, Kind, Library, Manifest, OnConflict, Shop,
+        VaultItem, discard_download, install, plan_install, vault_item,
+    },
+    jobs::{Control, Job},
+    store::Store,
+};
 use mock::*;
 use serde_json::json;
 use std::{
@@ -14,16 +24,6 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
-use unreal_hub::{
-    Code, Error,
-    detect::{Locations, Reporter, scan_engines},
-    epic::{
-        Asset, Endpoints, Epic, InstallTarget, Kind, Library, Manifest, OnConflict, Shop,
-        VaultItem, discard_download, install, plan_install, vault_item,
-    },
-    jobs::{Control, Job},
-    store::Store,
-};
 
 fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
     let path = path.as_ref();
@@ -37,7 +37,7 @@ fn text(path: impl AsRef<Path>) -> String {
 
 fn temp() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = unreal_hub::paths::canonical(dir.path());
+    let path = dev_hub::paths::canonical(dir.path());
     (dir, path)
 }
 
@@ -784,7 +784,7 @@ fn rolls_back_a_failed_install() {
     let error = install(&plan, OnConflict::Overwrite, &cancelled).unwrap_err();
     assert_eq!(error.code, Code::Cancelled);
     assert_eq!(snapshot(dir), before);
-    let left = fs::read_dir(dir.join("Saved/UnrealHub")).unwrap().count();
+    let left = fs::read_dir(dir.join("Saved/DevHub")).unwrap().count();
     assert_eq!(left, 1);
     install(&plan, OnConflict::Overwrite, &control).unwrap();
 }
@@ -796,7 +796,7 @@ fn recovers_an_install_stopped_by_a_crash() {
     let item = pack_item(&root);
     let file = project(&root);
     let dir = file.parent().unwrap();
-    let work = dir.join("Saved/UnrealHub/install-1");
+    let work = dir.join("Saved/DevHub/install-1");
     write(dir.join("Content/placed"), "new");
     write(work.join("backup/Content/placed"), "old");
     write(dir.join("Content/Added/added"), "new");
@@ -809,7 +809,7 @@ fn recovers_an_install_stopped_by_a_crash() {
         "folders": ["Content/Added"],
     });
     write(work.join("journal.json"), journal.to_string());
-    let staging = dir.join("Saved/UnrealHub/install-2");
+    let staging = dir.join("Saved/DevHub/install-2");
     write(staging.join("new/Content/placed"), "half");
     let target = || InstallTarget::Project(file.clone());
     plan_install(&item, None, target(), &control).unwrap();

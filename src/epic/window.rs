@@ -80,7 +80,7 @@ mod native {
                     Icon::from_rgba(icon.into_raw(), width, height).ok()
                 });
             let options = Window::default_attributes()
-                .with_title("UnrealHub - Epic Games")
+                .with_title(crate::brand::SIGN_IN_TITLE)
                 .with_window_icon(icon)
                 .with_inner_size(LogicalSize::new(560.0, 780.0));
             let window = events
@@ -140,7 +140,7 @@ mod native {
         let mut sign_in = SignIn {
             address: address.into(),
             proxy: events.create_proxy(),
-            context: WebContext::new(Some(env::temp_dir().join("UnrealHub-sign-in"))),
+            context: WebContext::new(Some(env::temp_dir().join(crate::brand::SIGN_IN_DIR))),
             view: None,
             window: None,
             result: Ok(String::new()),

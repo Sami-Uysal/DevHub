@@ -1,6 +1,6 @@
 use crate::{
-    Code, Error,
-    files::{GENERATED, ProjectDir, Tree, replace},
+    Code, Error, engines,
+    files::{ProjectDir, Tree, replace},
     jobs::Control,
     projects::Copied,
 };
@@ -36,7 +36,8 @@ pub fn create_backup(project: &Path, target: &Path, control: &Control) -> Result
     if fs::symlink_metadata(target).is_ok() {
         return Err(Error::new(Code::AlreadyExists, target, "already exists"));
     }
-    let tree = Tree::read(&project.dir, GENERATED, control)?.complete()?;
+    let skipped = engines::adapter(project.family).generated_folders();
+    let tree = Tree::read(&project.dir, skipped, control)?.complete()?;
     let name = format!("{}.{}.partial", name.to_string_lossy(), process::id());
     let partial = target.with_file_name(name);
     let file = File::create_new(&partial).map_err(failed)?;

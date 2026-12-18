@@ -414,7 +414,7 @@ fn git(app: &mut App, ui: &mut Ui) {
 
 fn about(app: &mut App, ui: &mut Ui) {
     let text = app.text.clone();
-    let name = concat!("UnrealHub ", env!("CARGO_PKG_VERSION"));
+    let name = crate::brand::VERSION_LABEL;
     let folder = app.store.dir().display().to_string();
     let description = text.tf("settings.dataFolder", &[("path", &folder)]);
     row(ui, name, &description, |ui| {

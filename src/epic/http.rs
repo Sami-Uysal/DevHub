@@ -121,7 +121,7 @@ impl Http {
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false)
-            .user_agent(concat!("UnrealHub/", env!("CARGO_PKG_VERSION")))
+            .user_agent(crate::brand::USER_AGENT)
             .max_idle_connections(32)
             .max_idle_connections_per_host(16)
             .timeout_connect(Some(Duration::from_secs(15)))
