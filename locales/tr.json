@@ -171,6 +171,8 @@
       "userRegistry": "Kayıt defteri: kayıtlı kaynak kod sürümleri",
       "machineRegistry": "Kayıt defteri: kurulu sürümler",
       "legacyLauncher": "Eski Epic Games Launcher",
+      "unityHub": "Unity Hub",
+      "systemPaths": "Standart kurulum konumları",
       "folders": "Arama klasörleri",
       "manual": "Sizin ekledikleriniz",
       "editorSettings": "Unreal Editor ayarları"

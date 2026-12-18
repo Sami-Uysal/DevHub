@@ -1,6 +1,7 @@
 use crate::{
     Code, Error,
     detect::{Reporter, walk::list},
+    engines::{self, EngineFamily},
     files::ProjectDir,
     text,
     uproject::{PluginReference, Uproject},
@@ -94,10 +95,18 @@ pub fn engine_plugins(engine: &Path, reporter: &Reporter<Plugin>) -> (Vec<Plugin
 }
 
 pub fn project_plugins(project: &Path, reporter: &Reporter<Plugin>) -> (Vec<Plugin>, Vec<Error>) {
-    let folder = ProjectDir::open(project)
-        .map(|item| item.dir.join("Plugins"))
-        .unwrap_or_else(|_| project.with_file_name("Plugins"));
-    scan(folder, PluginSource::Project, reporter)
+    match ProjectDir::open(project) {
+        Ok(dir) => match dir.family {
+            EngineFamily::Unreal => scan(dir.dir.join("Plugins"), PluginSource::Project, reporter),
+            EngineFamily::Godot => engines::godot::project_plugins(&dir, reporter),
+            EngineFamily::Unity => engines::unity::project_plugins(&dir, reporter),
+        },
+        Err(_) => scan(
+            project.with_file_name("Plugins"),
+            PluginSource::Project,
+            reporter,
+        ),
+    }
 }
 
 fn scan(
@@ -147,20 +156,36 @@ fn scan(
 }
 
 pub fn plugin_references(project: &Path) -> Result<Vec<PluginReference>, Error> {
-    Uproject::open(&ProjectDir::open(project)?)?.plugins()
+    let dir = ProjectDir::open(project)?;
+    match dir.family {
+        EngineFamily::Unreal => Uproject::open(&dir)?.plugins(),
+        EngineFamily::Godot => engines::godot::plugin_references(&dir),
+        EngineFamily::Unity => engines::unity::plugin_references(&dir),
+    }
 }
 
 pub fn set_plugin(project: &Path, name: &str, enabled: Option<bool>) -> Result<(), Error> {
-    let name = name.trim();
-    if name.is_empty() || name.contains(|c: char| c.is_control() || r#"/\:"#.contains(c)) {
-        return Err(Error::new(Code::InvalidName, name, "not a plugin name"));
+    let dir = ProjectDir::open(project)?;
+    match dir.family {
+        EngineFamily::Unreal => {
+            let name = name.trim();
+            if name.is_empty() || name.contains(|c: char| c.is_control() || r#"/\:"#.contains(c)) {
+                return Err(Error::new(Code::InvalidName, name, "not a plugin name"));
+            }
+            let mut file = Uproject::open(&dir)?;
+            match enabled {
+                Some(enabled) => file.set_plugin(name, enabled),
+                None => file.remove_plugin(name),
+            }
+            file.save()
+        }
+        EngineFamily::Godot => engines::godot::set_plugin(&dir, name, enabled),
+        EngineFamily::Unity => Err(Error::new(
+            Code::NotProject,
+            &dir.path,
+            "Unity packages cannot be toggled as plugins",
+        )),
     }
-    let mut file = Uproject::open(&ProjectDir::open(project)?)?;
-    match enabled {
-        Some(enabled) => file.set_plugin(name, enabled),
-        None => file.remove_plugin(name),
-    }
-    file.save()
 }
 
 fn without_trailing_commas(text: &str) -> String {

@@ -25,6 +25,8 @@ pub enum Source {
     UserRegistry,
     MachineRegistry,
     LegacyLauncher,
+    UnityHub,
+    SystemPaths,
     Folders,
     Manual,
     EditorSettings,

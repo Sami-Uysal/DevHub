@@ -211,6 +211,8 @@ fn merges_engine_sources_and_survives_broken_ones() {
             (SourceState::Ok, 0, 1),
             (SourceState::Ok, 2, 0),
             (SourceState::Missing, 0, 0),
+            (SourceState::Missing, 0, 0),
+            (SourceState::Missing, 0, 0),
         ]
     );
 
@@ -730,4 +732,194 @@ fn scans_unreal_unity_and_godot_projects_and_prunes_engine_caches() {
         by_family(EngineFamily::Unity).engine_version.as_deref(),
         Some("2022.3.10f1")
     );
+}
+
+#[test]
+fn scans_unity_hub_and_standard_unity_and_godot_installations() {
+    let (_guard, root) = temp();
+    let hub = root.join("UnityHub");
+    let unity_2022 = root.join("HubEditors/2022.3.10f1");
+    let unity_6 = root.join("HubEditors/6000.0.23f1");
+    let unity_secondary = root.join("SecondaryUnity/2023.2.1f1");
+    let unity_mac = root.join("MacUnity/Unity.app");
+    write(unity_2022.join("Editor/Unity.exe"), "");
+    write(unity_6.join("Editor/Unity"), "");
+    write(unity_secondary.join("Editor/Unity.exe"), "");
+    write(unity_mac.join("Contents/MacOS/Unity"), "");
+    write(
+        unity_mac.join("Contents/Info.plist"),
+        "<plist><dict><key>CFBundleVersion</key><string>6000.1.0f1</string></dict></plist>",
+    );
+    write(unity_2022.join("Editor/Data/Nested.uproject"), "{}");
+
+    write(
+        hub.join("editors.json"),
+        json!({
+            "2022.3.10f1": { "version": "2022.3.10f1", "location": unity_2022.join("Editor/Unity.exe") },
+            "6000.0.23f1": { "version": "6000.0.23f1", "location": [unity_6.join("Editor/Unity")] },
+            "missing": { "version": "2021.3.0f1", "location": root.join("MissingUnity/Editor/Unity.exe") }
+        }),
+    );
+    write(
+        hub.join("editors-v2.json"),
+        json!({
+            "schema_version": "v2",
+            "data": [
+                { "version": "2022.3.10f1", "location": [unity_2022.join("Editor/Unity.exe")] }
+            ]
+        }),
+    );
+    write(
+        hub.join("secondaryInstallPath.json"),
+        json!(root.join("SecondaryUnity")),
+    );
+
+    let godot_win = root.join("GodotBins/Godot_v4.3-stable_win64.exe");
+    let godot_console = root.join("GodotBins/Godot_v4.3-stable_win64_console.exe");
+    let godot_linux = root.join("GodotBins/Godot_v3.5.3-stable_x11.64");
+    let godot_mac = root.join("GodotApps/Godot.app");
+    let godot_mono = root.join("GodotMono");
+    write(&godot_win, "");
+    write(&godot_console, "");
+    write(&godot_linux, "");
+    write(godot_mac.join("Contents/MacOS/Godot"), "");
+    write(
+        godot_mac.join("Contents/Info.plist"),
+        "<plist><dict><key>CFBundleShortVersionString</key><string>4.2.1</string></dict></plist>",
+    );
+    write(godot_mono.join("Godot_v4.3.2-stable_mono_win64.exe"), "");
+    write(godot_mono.join("GodotSharp/Api/Debug/GodotSharp.dll"), "");
+
+    let locations = Locations {
+        unity_hub: Some(hub.clone()),
+        unity_roots: vec![root.join("MacUnity")],
+        godot_roots: vec![
+            root.join("GodotBins"),
+            root.join("GodotApps"),
+            godot_mono.clone(),
+        ],
+        ..Locations::default()
+    };
+
+    let scan = scan_engines(&locations, &[], &Reporter::silent());
+    let found: Vec<_> = scan
+        .engines
+        .iter()
+        .map(|engine| {
+            (
+                engine.family,
+                engine.version.to_string(),
+                engine.path.clone(),
+            )
+        })
+        .collect();
+    assert!(found.contains(&(EngineFamily::Unity, "2022.3.10".into(), unity_2022.clone())));
+    assert!(found.contains(&(EngineFamily::Unity, "6000.0.23".into(), unity_6.clone())));
+    assert!(found.contains(&(
+        EngineFamily::Unity,
+        "2023.2.1".into(),
+        unity_secondary.clone()
+    )));
+    assert!(found.contains(&(EngineFamily::Unity, "6000.1.0".into(), unity_mac.clone())));
+    assert!(found.contains(&(EngineFamily::Godot, "4.3.0".into(), godot_win.clone())));
+    assert!(found.contains(&(EngineFamily::Godot, "3.5.3".into(), godot_linux.clone())));
+    assert!(found.contains(&(EngineFamily::Godot, "4.2.1".into(), godot_mac.clone())));
+    assert!(found.contains(&(EngineFamily::Godot, "4.3.2".into(), godot_mono.clone())));
+    assert!(!scan.engines.iter().any(|e| e.path == godot_console));
+
+    let hub_source = scan
+        .sources
+        .iter()
+        .find(|source| source.source == Source::UnityHub)
+        .unwrap();
+    assert_eq!(hub_source.state, SourceState::Ok);
+    assert_eq!(hub_source.stale, 1);
+
+    let walked = scan_engines(
+        &Locations::default(),
+        &[root.join("HubEditors"), root.join("GodotBins"), godot_mono],
+        &Reporter::silent(),
+    );
+    assert_eq!(walked.engines.len(), 5);
+
+    let proj_scan = projects_in(&[&unity_2022]);
+    assert!(proj_scan.projects.is_empty());
+
+    write(hub.join("editors.json"), "{broken");
+    let broken = scan_engines(&locations, &[], &Reporter::silent());
+    let hub_source = broken
+        .sources
+        .iter()
+        .find(|source| source.source == Source::UnityHub)
+        .unwrap();
+    assert_eq!(hub_source.state, SourceState::Failed);
+    assert_eq!(hub_source.errors[0].code, Code::SourceCorrupt);
+}
+
+#[test]
+fn scans_unity_hub_and_godot_recent_projects() {
+    let (_guard, root) = temp();
+    let unity_proj = root.join("UnityRecent");
+    let godot_proj = root.join("GodotRecent");
+    write(
+        unity_proj.join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 6000.0.23f1\n",
+    );
+    write(
+        godot_proj.join("project.godot"),
+        "config_version=5\n[application]\nconfig/name=\"SkyRunner\"\nconfig/features=PackedStringArray(\"4.3\")\n",
+    );
+
+    let hub = root.join("UnityHub");
+    write(
+        hub.join("projects-v1.json"),
+        json!({
+            "data": {
+                unity_proj.to_str().unwrap(): { "path": unity_proj },
+                "missing": { "path": root.join("MissingUnity") }
+            }
+        }),
+    );
+    let godot_cfg = root.join("GodotSettings");
+    write(
+        godot_cfg.join("projects.cfg"),
+        format!(
+            "[{}]\n\n[{}]\n",
+            godot_proj.display(),
+            root.join("MissingGodot").display()
+        ),
+    );
+
+    let locations = Locations {
+        unity_hub: Some(hub),
+        godot_settings: Some(godot_cfg),
+        ..Locations::default()
+    };
+    let scan = scan_projects(&locations, &ProjectInput::default(), &Reporter::silent());
+    assert_eq!(scan.projects.len(), 2);
+
+    let godot = scan
+        .projects
+        .iter()
+        .find(|p| p.family == EngineFamily::Godot)
+        .unwrap();
+    assert_eq!(godot.name, "SkyRunner");
+    assert_eq!(godot.engine_version.as_deref(), Some("4.3"));
+
+    let unity = scan
+        .projects
+        .iter()
+        .find(|p| p.family == EngineFamily::Unity)
+        .unwrap();
+    assert_eq!(unity.name, "UnityRecent");
+    assert_eq!(unity.engine_version.as_deref(), Some("6000.0.23f1"));
+
+    let editor_source = scan
+        .sources
+        .iter()
+        .find(|source| source.source == Source::EditorSettings)
+        .unwrap();
+    assert_eq!(editor_source.state, SourceState::Ok);
+    assert_eq!(editor_source.found, 2);
+    assert_eq!(editor_source.stale, 2);
 }

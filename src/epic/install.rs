@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Code, Error,
-    detect::find_editor,
+    engines::unreal::find_editor,
     files::{ProjectDir, Tree, TreeFile, inside, overwrite, plain_relative, replace},
     jobs::Control,
     paths,

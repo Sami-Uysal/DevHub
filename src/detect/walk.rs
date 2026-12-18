@@ -1,5 +1,14 @@
-use super::{engines::Build, scan::Cancel};
-use crate::{Code, Error, paths};
+use super::{
+    EngineFamily,
+    engines::{Build, EngineKind},
+    scan::Cancel,
+};
+use crate::{
+    Code, Error,
+    detect::Version,
+    engines::{godot, unity, unreal},
+    paths,
+};
 use std::{
     collections::HashSet,
     fs,
@@ -29,9 +38,27 @@ const IGNORED: &[&str] = &[
 ];
 const PROJECT_INTERNALS: &[&str] = &["content", "source", "plugins", "build", "config"];
 const ENGINE_INTERNALS: &[&str] = &["engine", "featurepacks", "templates"];
+const UNITY_ENGINE_INTERNALS: &[&str] = &[
+    "editor",
+    "unity.app",
+    "contents",
+    "monobleedingedge",
+    "il2cpp",
+    "playbackengines",
+    "data",
+];
+const GODOT_ENGINE_INTERNALS: &[&str] = &["godotsharp", "contents"];
 const UNITY_INTERNALS: &[&str] = &["library", "temp", "logs", "obj", "usersettings"];
 const GODOT_INTERNALS: &[&str] = &[".godot", ".import"];
 const PROGRESS_STEP: usize = 32;
+
+pub struct DetectedEngine {
+    pub family: EngineFamily,
+    pub path: PathBuf,
+    pub editor: Option<PathBuf>,
+    pub version: Version,
+    pub kind: EngineKind,
+}
 
 pub struct Entry {
     pub path: PathBuf,
@@ -62,7 +89,7 @@ pub fn detected_projects(directory: &Path, entries: &[Entry]) -> Vec<PathBuf> {
     found
 }
 
-type Visit<'a> = dyn Fn(&Path, &[Entry], Option<Build>) + Sync + 'a;
+type Visit<'a> = dyn Fn(&Path, &[Entry], &[DetectedEngine]) + Sync + 'a;
 
 pub struct Walk {
     pub directories: usize,
@@ -121,12 +148,9 @@ pub fn walk(
                 if count.is_multiple_of(PROGRESS_STEP) {
                     progress(count + 1, directory);
                 }
-                let has_engine = entries
-                    .iter()
-                    .any(|entry| entry.is_dir && entry.name == "engine");
-                let build = has_engine.then(|| Build::read(directory)).flatten();
-                visit(directory, &entries, build);
-                let children = children(entries, build.is_some());
+                let detected = detect_engines(directory, &entries);
+                visit(directory, &entries, &detected);
+                let children = children(directory, entries, &detected);
                 output.lock().unwrap().0.extend(children);
             }
         };
@@ -150,6 +174,50 @@ pub fn walk(
         directories: directories.into_inner(),
         errors,
     }
+}
+
+fn detect_engines(directory: &Path, entries: &[Entry]) -> Vec<DetectedEngine> {
+    let mut detected = Vec::new();
+    let has_engine = entries
+        .iter()
+        .any(|entry| entry.is_dir && entry.name == "engine");
+    if has_engine && let Some(build) = Build::read(directory) {
+        detected.push(DetectedEngine {
+            family: EngineFamily::Unreal,
+            path: directory.to_path_buf(),
+            editor: unreal::find_editor(directory),
+            version: build.version,
+            kind: build.kind,
+        });
+    }
+    if let Some((path, editor, version)) = unity::detect_dir(directory) {
+        detected.push(DetectedEngine {
+            family: EngineFamily::Unity,
+            path,
+            editor: Some(editor),
+            version,
+            kind: EngineKind::Installed,
+        });
+    }
+    let maybe_godot = directory
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        || entries.iter().any(|entry| {
+            (entry.is_file && godot::is_godot_binary_name(&entry.name))
+                || (entry.is_dir && entry.name.starts_with("godot") && entry.name.ends_with(".app"))
+        });
+    if maybe_godot {
+        for (path, editor, version) in godot::detect_in_dir(directory, false) {
+            detected.push(DetectedEngine {
+                family: EngineFamily::Godot,
+                path,
+                editor: Some(editor),
+                version,
+                kind: EngineKind::Installed,
+            });
+        }
+    }
+    detected
 }
 
 fn start(
@@ -185,15 +253,30 @@ fn start(
     level
 }
 
-fn children(entries: Vec<Entry>, engine: bool) -> Vec<PathBuf> {
+fn children(directory: &Path, entries: Vec<Entry>, detected: &[DetectedEngine]) -> Vec<PathBuf> {
     let has = |name: &str| {
         entries
             .iter()
             .any(|entry| entry.is_dir && entry.name == name)
     };
     let mut skipped = vec![IGNORED];
-    if engine {
+    if detected
+        .iter()
+        .any(|item| item.family == EngineFamily::Unreal)
+    {
         skipped.push(ENGINE_INTERNALS);
+    }
+    if detected
+        .iter()
+        .any(|item| item.family == EngineFamily::Unity)
+    {
+        skipped.push(UNITY_ENGINE_INTERNALS);
+    }
+    if detected
+        .iter()
+        .any(|item| item.family == EngineFamily::Godot && item.path == directory)
+    {
+        skipped.push(GODOT_ENGINE_INTERNALS);
     }
     if entries
         .iter()
@@ -212,7 +295,13 @@ fn children(entries: Vec<Entry>, engine: bool) -> Vec<PathBuf> {
     }
     entries
         .into_iter()
-        .filter(|entry| entry.is_dir && !skipped.iter().any(|names| names.contains(&&*entry.name)))
+        .filter(|entry| {
+            entry.is_dir
+                && !skipped.iter().any(|names| names.contains(&&*entry.name))
+                && !detected
+                    .iter()
+                    .any(|item| item.path == entry.path && item.path != directory)
+        })
         .map(|entry| entry.path)
         .collect()
 }

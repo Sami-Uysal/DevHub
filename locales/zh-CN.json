@@ -171,6 +171,8 @@
       "userRegistry": "注册表：已注册的源码版",
       "machineRegistry": "注册表：安装版",
       "legacyLauncher": "旧版 Epic Games Launcher",
+      "unityHub": "Unity Hub",
+      "systemPaths": "标准安装位置",
       "folders": "搜索文件夹",
       "manual": "手动添加",
       "editorSettings": "Unreal Editor 设置"

@@ -145,3 +145,19 @@ impl EngineAdapter for UnrealAdapter {
         launch::editor_command(editor, project.map(|item| item.file.as_path()), arguments)
     }
 }
+
+pub fn find_editor(engine: &Path) -> Option<PathBuf> {
+    let binaries = engine.join("Engine").join("Binaries");
+    ["UnrealEditor", "UE4Editor"]
+        .into_iter()
+        .flat_map(|name| {
+            [
+                binaries.join("Win64").join(format!("{name}.exe")),
+                binaries
+                    .join("Mac")
+                    .join(format!("{name}.app/Contents/MacOS/{name}")),
+                binaries.join("Linux").join(name),
+            ]
+        })
+        .find(|file| file.is_file())
+}

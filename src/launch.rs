@@ -1,7 +1,7 @@
 use crate::{
     Code, Error,
-    detect::{Engine, Locations, Resolver, association, find_editor},
-    engines,
+    detect::{Engine, Locations, Resolver, association},
+    engines::{self, EngineFamily},
     files::ProjectDir,
 };
 use std::{
@@ -33,11 +33,47 @@ pub fn project_editor(
     locations: &Locations,
     engines: &[Engine],
 ) -> Result<PathBuf, Error> {
-    let association = association(project).unwrap_or_default();
-    Resolver::new(locations)
-        .engine_path(project, &association, engines)
-        .and_then(|engine| find_editor(&engine))
-        .ok_or_else(|| Error::new(Code::EngineMissing, project, association))
+    let dir = ProjectDir::open(project)?;
+    match dir.family {
+        EngineFamily::Unreal => {
+            let association = association(&dir.file).unwrap_or_default();
+            let unreal: Vec<Engine> = engines
+                .iter()
+                .filter(|engine| engine.family == EngineFamily::Unreal)
+                .cloned()
+                .collect();
+            Resolver::new(locations)
+                .engine_path(&dir.file, &association, &unreal)
+                .and_then(|engine| engines::unreal::find_editor(&engine))
+                .ok_or_else(|| Error::new(Code::EngineMissing, &dir.path, association))
+        }
+        EngineFamily::Unity => {
+            let version = engines::adapter(EngineFamily::Unity)
+                .read_version(&dir)
+                .unwrap_or_default();
+            engines::unity::match_engine(&version, engines)
+                .and_then(|engine| {
+                    engine
+                        .editor
+                        .clone()
+                        .or_else(|| engines::unity::find_editor(&engine.path))
+                })
+                .ok_or_else(|| Error::new(Code::EngineMissing, &dir.path, version))
+        }
+        EngineFamily::Godot => {
+            let version = engines::adapter(EngineFamily::Godot)
+                .read_version(&dir)
+                .unwrap_or_default();
+            engines::godot::match_engine(&version, engines)
+                .and_then(|engine| {
+                    engine
+                        .editor
+                        .clone()
+                        .or_else(|| engines::godot::find_editor(&engine.path))
+                })
+                .ok_or_else(|| Error::new(Code::EngineMissing, &dir.path, version))
+        }
+    }
 }
 
 pub fn launch_project(
@@ -46,18 +82,26 @@ pub fn launch_project(
     engines: &[Engine],
     arguments: &[String],
 ) -> Result<(), Error> {
-    let project = ProjectDir::open(project)?.file;
-    match project_editor(&project, locations, engines) {
-        Ok(editor) => spawn(editor_command(&editor, Some(&project), arguments), &editor),
-        Err(_) if arguments.is_empty() => open(&project),
+    let dir = ProjectDir::open(project)?;
+    let adapter = engines::adapter(dir.family);
+    match project_editor(&dir.path, locations, engines) {
+        Ok(editor) => spawn(
+            adapter.editor_command(&editor, Some(&dir), arguments),
+            &editor,
+        ),
+        Err(_) if arguments.is_empty() && !dir.family.is_dir_project() => open(&dir.file),
         Err(error) => Err(error),
     }
 }
 
 pub fn launch_engine(engine: &Path) -> Result<(), Error> {
-    let editor =
-        find_editor(engine).ok_or_else(|| Error::new(Code::EngineMissing, engine, "no editor"))?;
-    spawn(editor_command(&editor, None, &[]), &editor)
+    let (family, editor) = engines::unreal::find_editor(engine)
+        .map(|editor| (EngineFamily::Unreal, editor))
+        .or_else(|| engines::unity::find_editor(engine).map(|editor| (EngineFamily::Unity, editor)))
+        .or_else(|| engines::godot::find_editor(engine).map(|editor| (EngineFamily::Godot, editor)))
+        .ok_or_else(|| Error::new(Code::EngineMissing, engine, "no editor"))?;
+    let command = engines::adapter(family).editor_command(&editor, None, &[]);
+    spawn(command, &editor)
 }
 
 pub fn editor_command(editor: &Path, project: Option<&Path>, arguments: &[String]) -> Command {
@@ -73,7 +117,7 @@ pub fn editor_command(editor: &Path, project: Option<&Path>, arguments: &[String
 }
 
 #[cfg(windows)]
-fn add_argument(command: &mut Command, argument: &str) {
+pub(crate) fn add_argument(command: &mut Command, argument: &str) {
     use std::os::windows::process::CommandExt;
     let plain = !argument.contains(char::is_whitespace) || argument.contains('"');
     match argument.split_once('=') {
@@ -88,7 +132,7 @@ fn add_argument(command: &mut Command, argument: &str) {
 }
 
 #[cfg(not(windows))]
-fn add_argument(command: &mut Command, argument: &str) {
+pub(crate) fn add_argument(command: &mut Command, argument: &str) {
     command.arg(argument);
 }
 

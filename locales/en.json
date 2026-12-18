@@ -171,6 +171,8 @@
       "userRegistry": "Registry: registered source builds",
       "machineRegistry": "Registry: installed versions",
       "legacyLauncher": "Older Epic Games Launcher",
+      "unityHub": "Unity Hub",
+      "systemPaths": "Standard install locations",
       "folders": "Search folders",
       "manual": "Added by you",
       "editorSettings": "Unreal Editor settings"

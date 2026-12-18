@@ -5,7 +5,7 @@ mod epic_cli;
 use dev_hub::{
     Error, ProjectDir,
     detect::{Locations, ProjectInput, Reporter, scan_engines, scan_projects},
-    epic, git,
+    engines, epic, git,
     ini::ConfigFile,
     jobs::Control,
     plugins::{engine_plugins, plugin_references, project_plugins},
@@ -25,7 +25,7 @@ use std::{
 const USAGE: &str = "usage: dev-hub [--data-dir DIR]
        dev-hub scan engines|projects [--data-dir DIR]
        dev-hub engine plugins DIR
-       dev-hub project size|stats|plugins|configs|git|log PROJECT
+       dev-hub project info|size|stats|plugins|packages|addons|configs|git|log PROJECT
        dev-hub epic login-url|login|status|logout [--data-dir DIR]
        dev-hub epic library [--refresh] [--data-dir DIR]
        dev-hub epic vault [DIR] [--data-dir DIR]
@@ -103,11 +103,28 @@ fn run(mut arguments: Vec<String>) -> Result<String, String> {
 fn inspect(what: &str, project: &Path) -> Result<Option<Value>, Error> {
     let control = Control::default();
     Ok(Some(match what {
+        "info" => {
+            let dir = ProjectDir::open(project)?;
+            let adapter = engines::adapter(dir.family);
+            json!({
+                "family": dir.family,
+                "name": adapter.default_name(&dir),
+                "version": adapter.read_version(&dir),
+                "path": dir.path,
+                "dir": dir.dir,
+                "file": dir.file,
+                "capabilities": adapter.capabilities(),
+                "cacheFolders": adapter.cache_folders(),
+                "logsFolder": adapter.logs_folder(&dir),
+            })
+        }
         "size" => json!(projects::project_size(project, &control)?),
         "stats" => json!(projects::project_stats(project, &control)?),
         "git" => json!(git::status(project)?),
         "log" => json!(git::history(project, None, 0, 50)?),
         "configs" => json!(ConfigFile::list(&ProjectDir::open(project)?)?),
+        "packages" => json!(engines::unity::packages(&ProjectDir::open(project)?)?),
+        "addons" => json!(engines::godot::addons(&ProjectDir::open(project)?)?),
         "plugins" => {
             let references = plugin_references(project)?;
             let (plugins, errors) = project_plugins(project, &Reporter::silent());

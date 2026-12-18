@@ -897,7 +897,11 @@ fn opens_and_maintains_godot_and_unity_projects() {
     );
 
     assert_eq!(code(switch_engine(&godot_file, "4.3")), Code::NotProject);
-    assert_eq!(code(plugin_references(&unity_dir)), Code::NotProject);
+    assert!(plugin_references(&unity_dir).unwrap().is_empty());
+    assert_eq!(
+        code(set_plugin(&unity_dir, "com.unity.ugui", Some(false))),
+        Code::NotProject
+    );
 
     let godot_copy = clone_project(&godot_file, "GodotCopy", &control).unwrap();
     assert_eq!(godot_copy.path, root.join("GodotCopy/project.godot"));
@@ -945,4 +949,363 @@ fn opens_and_maintains_godot_and_unity_projects() {
             .unwrap()
             .contains("[Ll]ibrary/")
     );
+}
+
+#[test]
+fn handles_godot_projects_addons_stats_and_launch() {
+    let (_guard, root) = temp();
+    let control = Control::default();
+
+    let godot4 = root.join("SpaceGodot");
+    let project4 = godot4.join("project.godot");
+    write(
+        &project4,
+        concat!(
+            "config_version=5\n\n",
+            "[application]\n",
+            "config/name=\"Uzay Oyunu\"\n",
+            "config/icon=\"res://icon.png\"\n",
+            "config/features=PackedStringArray(\"4.3\", \"Forward Plus\")\n\n",
+            "[editor_plugins]\n",
+            "enabled=PackedStringArray(\"res://addons/dialogic/plugin.cfg\")\n",
+        ),
+    );
+    write(godot4.join("icon.png"), "png");
+    write(godot4.join("scenes/main.tscn"), "[gd_scene]\n");
+    write(godot4.join("scenes/sub.scn"), "");
+    write(godot4.join("scripts/player.gd"), "extends Node\n");
+    write(
+        godot4.join("scripts/water.gdshader"),
+        "shader_type spatial;\n",
+    );
+    write(godot4.join("assets/theme.tres"), "[gd_resource]\n");
+    write(godot4.join("assets/hero.glb"), "glb");
+    write(godot4.join(".godot/imported/ignored.tscn"), "");
+    write(
+        godot4.join("addons/dialogic/plugin.cfg"),
+        "[plugin]\nname=\"Dialogic\"\ndescription=\"Story\"\nauthor=\"Emilio\"\nversion=\"2.0\"\nscript=\"plugin.gd\"\n",
+    );
+    write(godot4.join("addons/dialogic/icon.png"), "icon");
+    write(
+        godot4.join("addons/terrain/plugin.cfg"),
+        "[plugin]\nname=\"Terrain3D\"\nauthor=\"Tokisan\"\nversion=\"1.0\"\nscript=\"terrain.gd\"\n",
+    );
+    write(godot4.join("addons/broken/plugin.cfg"), "no section here");
+
+    let dir4 = ProjectDir::open(&project4).unwrap();
+    let adapter = dev_hub::engines::adapter(EngineFamily::Godot);
+    assert_eq!(adapter.default_name(&dir4), "Uzay Oyunu");
+    assert_eq!(adapter.read_version(&dir4).as_deref(), Some("4.3"));
+    assert_eq!(adapter.auto_thumbnail(&dir4), Some(godot4.join("icon.png")));
+
+    let addons = dev_hub::engines::godot::addons(&dir4).unwrap();
+    assert_eq!(addons.len(), 2);
+    assert_eq!(addons[0].id, "dialogic");
+    assert!(addons[0].enabled);
+    assert_eq!(addons[1].id, "terrain");
+    assert!(!addons[1].enabled);
+
+    let (plugins, errors) = project_plugins(&project4, &Reporter::silent());
+    assert_eq!(plugins.len(), 2);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, Code::SourceCorrupt);
+    let refs = plugin_references(&project4).unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].name, "dialogic");
+
+    set_plugin(&project4, "terrain", Some(true)).unwrap();
+    set_plugin(&project4, "dialogic", Some(false)).unwrap();
+    let updated = text(&project4);
+    assert!(updated.contains("PackedStringArray(\"res://addons/terrain/plugin.cfg\")"));
+    assert!(!updated.contains("dialogic"));
+    assert_eq!(
+        code(set_plugin(&project4, "../evil", Some(true))),
+        Code::InvalidName
+    );
+
+    let stats = project_stats(&project4, &control).unwrap();
+    assert_eq!((stats.scenes, stats.scripts, stats.assets), (2, 2, 4));
+
+    let godot3 = root.join("LegacyGodot");
+    let project3 = godot3.join("project.godot");
+    write(
+        &project3,
+        "config_version=4\n[application]\nconfig/name=\"OldGame\"\nconfig/icon=\"res://icon.svg\"\nconfig/features=PoolStringArray(\"3.5\")\n",
+    );
+    write(godot3.join("icon.svg"), "<svg/>");
+    write(godot3.join("icon.webp"), "webp");
+    let dir3 = ProjectDir::open(&project3).unwrap();
+    assert_eq!(
+        adapter.auto_thumbnail(&dir3),
+        Some(godot3.join("icon.webp"))
+    );
+    set_plugin(&project3, "gut", Some(true)).unwrap();
+    assert!(text(&project3).contains("PoolStringArray(\"res://addons/gut/plugin.cfg\")"));
+
+    let bin43 = root.join("GodotBins/Godot_v4.3.2-stable_win64.exe");
+    let bin35 = root.join("GodotBins/Godot_v3.5.3-stable_win64.exe");
+    write(&bin43, "");
+    write(&bin35, "");
+    let engines = scan_engines(
+        &Locations::default(),
+        &[root.join("GodotBins")],
+        &Reporter::silent(),
+    )
+    .engines;
+    assert_eq!(
+        project_editor(&project4, &Locations::default(), &engines).unwrap(),
+        bin43
+    );
+    assert_eq!(
+        project_editor(&project3, &Locations::default(), &engines).unwrap(),
+        bin35
+    );
+
+    let cmd_proj = adapter.editor_command(&bin43, Some(&dir4), &["--verbose".into()]);
+    let args: Vec<_> = cmd_proj
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args[0], "-e");
+    assert_eq!(args[1], "--path");
+    assert_eq!(PathBuf::from(&args[2]), godot4);
+    assert_eq!(args[3], "--verbose");
+
+    let cmd_mgr = adapter.editor_command(&bin43, None, &[]);
+    let mgr_args: Vec<_> = cmd_mgr
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(mgr_args, ["-p"]);
+
+    let lfs = Command::new("git")
+        .args(["lfs", "version"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    git::init(&project4, lfs).unwrap();
+    if lfs {
+        let attrs = text(godot4.join(".gitattributes"));
+        assert!(attrs.contains("*.glb"));
+        assert!(!attrs.contains("*.tscn"));
+        assert!(!attrs.contains("*.tres"));
+    }
+}
+
+#[test]
+fn handles_unity_projects_packages_stats_and_launch() {
+    let (_guard, root) = temp();
+    let control = Control::default();
+
+    let unity = root.join("UnitySix");
+    write(
+        unity.join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 6000.0.23f1\nm_EditorVersionWithRevision: 6000.0.23f1 (deadbeef)\n",
+    );
+    write(
+        unity.join("Packages/manifest.json"),
+        json!({
+            "dependencies": {
+                "com.unity.render-pipelines.universal": "17.0.3",
+                "com.unity.modules.physics": "1.0.0",
+                "com.example.local": "file:../LocalPkg",
+                "com.example.git": "https://example.invalid/repo.git"
+            }
+        })
+        .to_string(),
+    );
+    write(
+        unity.join("Packages/com.custom.embedded/package.json"),
+        json!({
+            "name": "com.custom.embedded",
+            "displayName": "Custom Embedded",
+            "version": "0.1.0",
+            "description": "Local tool",
+            "author": { "name": "Dev" }
+        })
+        .to_string(),
+    );
+    write(unity.join("Assets/Scenes/Sample.unity"), "%YAML 1.1\n");
+    write(unity.join("Assets/Scripts/Player.cs"), "class Player {}");
+    write(unity.join("Assets/Scripts/Player.cs.meta"), "guid: 1");
+    write(unity.join("Assets/Shaders/Lit.shader"), "Shader \"Lit\" {}");
+    write(unity.join("Assets/Prefabs/Hero.prefab"), "");
+    write(unity.join("Assets/Materials/Mat.mat"), "");
+    write(unity.join("Library/Ignored.cs"), "");
+
+    let dir = ProjectDir::open(&unity).unwrap();
+    let adapter = dev_hub::engines::adapter(EngineFamily::Unity);
+    assert_eq!(adapter.read_version(&dir).as_deref(), Some("6000.0.23f1"));
+    assert_eq!(
+        dev_hub::engines::unity::unity_revision(&text(
+            unity.join("ProjectSettings/ProjectVersion.txt")
+        ))
+        .as_deref(),
+        Some("6000.0.23f1 (deadbeef)")
+    );
+    assert_eq!(logs_folder(&unity).unwrap(), unity);
+    fs::create_dir_all(unity.join("Logs")).unwrap();
+    assert_eq!(logs_folder(&unity).unwrap(), unity.join("Logs"));
+
+    let packages = dev_hub::engines::unity::packages(&dir).unwrap();
+    assert_eq!(packages.len(), 5);
+    assert_eq!(
+        packages
+            .iter()
+            .find(|pkg| pkg.name == "com.custom.embedded")
+            .unwrap()
+            .source,
+        dev_hub::engines::unity::UnityPackageSource::Embedded
+    );
+    assert_eq!(
+        packages
+            .iter()
+            .find(|pkg| pkg.name == "com.example.git")
+            .unwrap()
+            .source,
+        dev_hub::engines::unity::UnityPackageSource::Git
+    );
+    assert_eq!(
+        packages
+            .iter()
+            .find(|pkg| pkg.name == "com.example.local")
+            .unwrap()
+            .source,
+        dev_hub::engines::unity::UnityPackageSource::File
+    );
+    assert_eq!(
+        packages
+            .iter()
+            .find(|pkg| pkg.name == "com.unity.modules.physics")
+            .unwrap()
+            .source,
+        dev_hub::engines::unity::UnityPackageSource::BuiltIn
+    );
+
+    let stats = project_stats(&unity, &control).unwrap();
+    assert_eq!((stats.scenes, stats.scripts, stats.assets), (1, 2, 2));
+
+    let editor_dir = root.join("UnityEditors/6000.0.23f1");
+    let editor_exe = editor_dir.join("Editor/Unity.exe");
+    write(&editor_exe, "");
+    let engines = scan_engines(
+        &Locations::default(),
+        &[root.join("UnityEditors")],
+        &Reporter::silent(),
+    )
+    .engines;
+    assert_eq!(
+        project_editor(&unity, &Locations::default(), &engines).unwrap(),
+        editor_exe
+    );
+
+    let cmd = adapter.editor_command(&editor_exe, Some(&dir), &["-batchmode".into()]);
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args[0], "-projectPath");
+    assert_eq!(PathBuf::from(&args[1]), unity);
+    assert_eq!(args[2], "-batchmode");
+
+    write(unity.join("Packages/manifest.json"), "{broken");
+    assert_eq!(
+        code(dev_hub::engines::unity::packages(&dir)),
+        Code::SourceCorrupt
+    );
+}
+
+#[test]
+fn cli_reports_multi_engine_scan_and_project_details() {
+    let (_guard, root) = temp();
+    let bin = env!("CARGO_BIN_EXE_dev-hub");
+    let data = root.join("data");
+    let store = Store::new(&data);
+
+    let godot = root.join("Projects/GGame");
+    let godot_file = godot.join("project.godot");
+    write(
+        &godot_file,
+        "config_version=5\n[application]\nconfig/name=\"CLI Godot\"\nconfig/features=PackedStringArray(\"4.3\")\n",
+    );
+    write(godot.join("main.tscn"), "[gd_scene]\n");
+    write(
+        godot.join("addons/sample/plugin.cfg"),
+        "[plugin]\nname=\"Sample\"\nauthor=\"Me\"\nversion=\"1.0\"\nscript=\"s.gd\"\n",
+    );
+
+    let unity = root.join("Projects/UGame");
+    write(
+        unity.join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 2022.3.10f1\n",
+    );
+    write(
+        unity.join("Packages/manifest.json"),
+        json!({"dependencies": {"com.unity.ugui": "1.0.0"}}).to_string(),
+    );
+    write(unity.join("Assets/Main.unity"), "");
+
+    let engine = root.join("Engines/Godot_v4.3-stable_win64.exe");
+    write(&engine, "");
+
+    store
+        .update(&store::CONFIG, |config| {
+            config.project_paths = vec![root.join("Projects").to_string_lossy().into_owned()];
+            config.engine_paths = vec![root.join("Engines").to_string_lossy().into_owned()];
+        })
+        .unwrap();
+
+    let run = |args: &[&str]| -> Value {
+        let output = Command::new(bin).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let data_str = data.to_str().unwrap();
+    let projects_scan = run(&["scan", "projects", "--data-dir", data_str]);
+    let scanned_projects = projects_scan["projects"].as_array().unwrap();
+    assert!(
+        scanned_projects
+            .iter()
+            .any(|p| p["family"] == "godot" && p["name"] == "CLI Godot")
+    );
+    assert!(
+        scanned_projects
+            .iter()
+            .any(|p| p["family"] == "unity" && p["name"] == "UGame")
+    );
+
+    let engines_scan = run(&["scan", "engines", "--data-dir", data_str]);
+    let scanned_engines = engines_scan["engines"].as_array().unwrap();
+    assert!(
+        scanned_engines
+            .iter()
+            .any(|e| e["family"] == "godot" && e["version"] == "4.3.0")
+    );
+
+    let g_str = godot_file.to_str().unwrap();
+    let g_info = run(&["project", "info", g_str]);
+    assert_eq!(g_info["info"]["family"], "godot");
+    assert_eq!(g_info["info"]["name"], "CLI Godot");
+    assert_eq!(g_info["info"]["capabilities"]["plugins"], true);
+
+    let g_stats = run(&["project", "stats", g_str]);
+    assert_eq!(g_stats["stats"]["scenes"], 1);
+
+    let g_addons = run(&["project", "addons", g_str]);
+    assert_eq!(g_addons["addons"][0]["id"], "sample");
+
+    let g_plugins = run(&["project", "plugins", g_str]);
+    assert_eq!(g_plugins["plugins"]["installed"][0]["name"], "sample");
+
+    let u_str = unity.to_str().unwrap();
+    let u_info = run(&["project", "info", u_str]);
+    assert_eq!(u_info["info"]["family"], "unity");
+    assert_eq!(u_info["info"]["version"], "2022.3.10f1");
+
+    let u_packages = run(&["project", "packages", u_str]);
+    assert_eq!(u_packages["packages"][0]["name"], "com.unity.ugui");
 }

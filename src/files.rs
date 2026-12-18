@@ -95,16 +95,20 @@ impl ProjectDir {
                 .is_ok_and(|item| item.is_file())
     }
 
-    pub fn require_unreal(&self) -> Result<(), Error> {
-        if self.family == EngineFamily::Unreal {
+    pub fn require_family(&self, family: EngineFamily) -> Result<(), Error> {
+        if self.family == family {
             Ok(())
         } else {
             Err(Error::new(
                 Code::NotProject,
                 &self.path,
-                "not an Unreal project",
+                format!("not a {} project", family.label()),
             ))
         }
+    }
+
+    pub fn require_unreal(&self) -> Result<(), Error> {
+        self.require_family(EngineFamily::Unreal)
     }
 
     pub fn inside(&self, relative: impl AsRef<Path>) -> Result<PathBuf, Error> {

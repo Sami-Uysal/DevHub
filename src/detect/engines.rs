@@ -1,5 +1,9 @@
 use super::{EngineFamily, Locations, Read, Reporter, Source, SourceStatus, Version, walk::walk};
-use crate::{Code, Error, paths, text};
+use crate::{
+    Code, Error,
+    engines::{godot, unity, unreal},
+    paths, text,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -95,29 +99,57 @@ struct Found {
 }
 
 impl Found {
-    fn add(&mut self, source: Source, candidate: Candidate, build: Build) -> Option<Engine> {
-        let key = paths::absolute_key(&paths::canonical(&candidate.path));
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        source: Source,
+        family: EngineFamily,
+        path: PathBuf,
+        editor: Option<PathBuf>,
+        version: Version,
+        kind: EngineKind,
+        incomplete: bool,
+        needs_repair: bool,
+    ) -> Option<Engine> {
+        let key = paths::absolute_key(&paths::canonical(&path));
         if let Some(&index) = self.index.get(&key) {
-            let sources = &mut self.engines[index].sources;
-            if !sources.contains(&source) {
-                sources.push(source);
+            let existing = &mut self.engines[index];
+            if !existing.sources.contains(&source) {
+                existing.sources.push(source);
+            }
+            if existing.editor.is_none() && editor.is_some() {
+                existing.editor = editor;
             }
             return None;
         }
-        let path = paths::absolute(&candidate.path);
+        let path = paths::absolute(&path);
         let engine = Engine {
-            editor: find_editor(&path),
+            editor,
             path,
-            version: build.version,
-            kind: build.kind,
+            version,
+            kind,
             sources: vec![source],
-            incomplete: candidate.incomplete,
-            needs_repair: candidate.needs_repair,
-            family: EngineFamily::Unreal,
+            incomplete,
+            needs_repair,
+            family,
         };
         self.index.insert(key, self.engines.len());
         self.engines.push(engine.clone());
         Some(engine)
+    }
+
+    fn add_unreal(&mut self, source: Source, candidate: Candidate, build: Build) -> Option<Engine> {
+        let editor = unreal::find_editor(&candidate.path);
+        self.add(
+            source,
+            EngineFamily::Unreal,
+            candidate.path,
+            editor,
+            build.version,
+            build.kind,
+            candidate.incomplete,
+            candidate.needs_repair,
+        )
     }
 }
 
@@ -153,7 +185,7 @@ pub fn scan_engines(
             match Build::read(&candidate.path) {
                 Some(build) => {
                     valid += 1;
-                    if let Some(engine) = found.add(source, candidate, build) {
+                    if let Some(engine) = found.add_unreal(source, candidate, build) {
                         reporter.found(engine);
                     }
                 }
@@ -169,42 +201,260 @@ pub fn scan_engines(
         ));
     }
 
-    let count = Mutex::new(0);
+    sources.push(scan_unity_hub(locations, &mut found, reporter));
+    sources.push(scan_system_paths(locations, &mut found, reporter));
+
+    let folder_count = Mutex::new(0);
     let shared = Mutex::new(found);
+    for folder in folders {
+        if reporter.cancel.is_cancelled() {
+            break;
+        }
+        if let Some((path, editor, version)) = godot::detect_file(folder, false) {
+            *folder_count.lock().unwrap() += 1;
+            let added = shared.lock().unwrap().add(
+                Source::Folders,
+                EngineFamily::Godot,
+                path,
+                Some(editor),
+                version,
+                EngineKind::Installed,
+                false,
+                false,
+            );
+            if let Some(engine) = added {
+                reporter.found(engine);
+            }
+        }
+    }
     let walked = walk(
         folders,
         &reporter.cancel,
         &|directories, path| reporter.progress(directories, path),
-        &|directory, _, build| {
-            if let Some(build) = build {
-                *count.lock().unwrap() += 1;
-                let candidate = directory.to_path_buf().into();
-                let added = shared
-                    .lock()
-                    .unwrap()
-                    .add(Source::Folders, candidate, build);
-                if let Some(engine) = added {
-                    reporter.found(engine);
+        &|directory, _, detected| {
+            let mut guard = shared.lock().unwrap();
+            for item in detected {
+                let is_unreal_dir = item.family == EngineFamily::Unreal && item.path == directory;
+                if is_unreal_dir || item.family != EngineFamily::Unreal {
+                    *folder_count.lock().unwrap() += 1;
+                    let added = guard.add(
+                        Source::Folders,
+                        item.family,
+                        item.path.clone(),
+                        item.editor.clone(),
+                        item.version,
+                        item.kind,
+                        false,
+                        false,
+                    );
+                    if let Some(engine) = added {
+                        reporter.found(engine);
+                    }
                 }
             }
         },
     );
+    let existing_folders = folders
+        .iter()
+        .filter(|folder| folder.is_dir() || godot::detect_file(folder, false).is_some())
+        .count();
     sources.push(SourceStatus::new(
         Source::Folders,
-        walked.directories > 0,
-        count.into_inner().unwrap(),
-        folders.iter().filter(|folder| !folder.is_dir()).count(),
+        walked.directories > 0 || existing_folders > 0,
+        folder_count.into_inner().unwrap(),
+        folders.len().saturating_sub(existing_folders),
         walked.errors,
     ));
 
     let mut engines = shared.into_inner().unwrap().engines;
-    engines.sort_by(|a, b| b.version.cmp(&a.version).then_with(|| a.path.cmp(&b.path)));
+    engines.sort_by(|a, b| {
+        b.version
+            .cmp(&a.version)
+            .then_with(|| a.family.cmp(&b.family))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     EngineScan {
         engines,
         sources,
         directories: walked.directories,
         cancelled: reporter.cancel.is_cancelled(),
     }
+}
+
+fn scan_unity_hub(
+    locations: &Locations,
+    found: &mut Found,
+    reporter: &Reporter<Engine>,
+) -> SourceStatus {
+    let Some(hub) = &locations.unity_hub else {
+        return SourceStatus::new(Source::UnityHub, false, 0, 0, Vec::new());
+    };
+    let (read, secondary) = unity::read_hub(hub);
+    let (mut valid, mut stale) = (0, 0);
+    for (version_hint, candidate) in read.items {
+        if reporter.cancel.is_cancelled() {
+            break;
+        }
+        match unity::inspect_install(&candidate, version_hint.as_deref()) {
+            Some((path, editor, version)) => {
+                valid += 1;
+                if let Some(engine) = found.add(
+                    Source::UnityHub,
+                    EngineFamily::Unity,
+                    path,
+                    Some(editor),
+                    version,
+                    EngineKind::Installed,
+                    false,
+                    false,
+                ) {
+                    reporter.found(engine);
+                }
+            }
+            None => stale += 1,
+        }
+    }
+    let mut present = read.present;
+    if let Some(dir) = secondary
+        && dir.is_dir()
+    {
+        present = true;
+        valid += scan_unity_root(&dir, Source::UnityHub, found, reporter);
+    }
+    SourceStatus::new(Source::UnityHub, present, valid, stale, read.errors)
+}
+
+fn scan_system_paths(
+    locations: &Locations,
+    found: &mut Found,
+    reporter: &Reporter<Engine>,
+) -> SourceStatus {
+    let mut present = false;
+    let mut valid = 0;
+
+    for root in &locations.unity_roots {
+        if reporter.cancel.is_cancelled() {
+            break;
+        }
+        if !root.is_dir() {
+            continue;
+        }
+        present = true;
+        valid += scan_unity_root(root, Source::SystemPaths, found, reporter);
+    }
+
+    for root in &locations.godot_roots {
+        if reporter.cancel.is_cancelled() {
+            break;
+        }
+        if root.is_file() {
+            present = true;
+            if let Some((path, editor, version)) = godot::detect_file(root, true) {
+                valid += 1;
+                if let Some(engine) = found.add(
+                    Source::SystemPaths,
+                    EngineFamily::Godot,
+                    path,
+                    Some(editor),
+                    version,
+                    EngineKind::Installed,
+                    false,
+                    false,
+                ) {
+                    reporter.found(engine);
+                }
+            }
+            continue;
+        }
+        if !root.is_dir() {
+            continue;
+        }
+        present = true;
+        valid += scan_godot_dir(root, true, found, reporter);
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            if reporter.cancel.is_cancelled() {
+                break;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                valid += scan_godot_dir(&entry.path(), true, found, reporter);
+            }
+        }
+    }
+
+    SourceStatus::new(Source::SystemPaths, present, valid, 0, Vec::new())
+}
+
+fn scan_unity_root(
+    root: &Path,
+    source: Source,
+    found: &mut Found,
+    reporter: &Reporter<Engine>,
+) -> usize {
+    let mut count = 0;
+    if let Some((path, editor, version)) = unity::detect_dir(root) {
+        count += 1;
+        if let Some(engine) = found.add(
+            source,
+            EngineFamily::Unity,
+            path,
+            Some(editor),
+            version,
+            EngineKind::Installed,
+            false,
+            false,
+        ) {
+            reporter.found(engine);
+        }
+        return count;
+    }
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if reporter.cancel.is_cancelled() {
+            break;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Some((path, editor, version)) = unity::inspect_install(&entry.path(), None)
+        {
+            count += 1;
+            if let Some(engine) = found.add(
+                source,
+                EngineFamily::Unity,
+                path,
+                Some(editor),
+                version,
+                EngineKind::Installed,
+                false,
+                false,
+            ) {
+                reporter.found(engine);
+            }
+        }
+    }
+    count
+}
+
+fn scan_godot_dir(
+    dir: &Path,
+    probe_binary: bool,
+    found: &mut Found,
+    reporter: &Reporter<Engine>,
+) -> usize {
+    let mut count = 0;
+    for (path, editor, version) in godot::detect_in_dir(dir, probe_binary) {
+        count += 1;
+        if let Some(engine) = found.add(
+            Source::SystemPaths,
+            EngineFamily::Godot,
+            path,
+            Some(editor),
+            version,
+            EngineKind::Installed,
+            false,
+            false,
+        ) {
+            reporter.found(engine);
+        }
+    }
+    count
 }
 
 fn read_json(file: &Path, read: &mut Read<Candidate>) -> Option<Value> {
@@ -302,19 +552,9 @@ fn legacy_launcher(locations: &Locations) -> Read<Candidate> {
 }
 
 pub fn find_editor(engine: &Path) -> Option<PathBuf> {
-    let binaries = engine.join("Engine").join("Binaries");
-    ["UnrealEditor", "UE4Editor"]
-        .into_iter()
-        .flat_map(|name| {
-            [
-                binaries.join("Win64").join(format!("{name}.exe")),
-                binaries
-                    .join("Mac")
-                    .join(format!("{name}.app/Contents/MacOS/{name}")),
-                binaries.join("Linux").join(name),
-            ]
-        })
-        .find(|file| file.is_file())
+    unreal::find_editor(engine)
+        .or_else(|| unity::find_editor(engine))
+        .or_else(|| godot::find_editor(engine))
 }
 
 pub struct Resolver {
@@ -359,7 +599,10 @@ impl Resolver {
             let prefix = format!("{association}.");
             return engines
                 .iter()
-                .filter(|engine| format!("{}.", engine.version).starts_with(&prefix))
+                .filter(|engine| {
+                    engine.family == EngineFamily::Unreal
+                        && format!("{}.", engine.version).starts_with(&prefix)
+                })
                 .max_by_key(|engine| engine.version)
                 .map(|engine| engine.path.clone());
         }

@@ -35,7 +35,10 @@ pub fn engine_of<'a>(item: &Item, engines: &'a [Engine]) -> Option<&'a Engine> {
     };
     engines
         .iter()
-        .filter(|engine| format!("{}.{}", engine.version.major, engine.version.minor) == *group)
+        .filter(|engine| {
+            engine.family == item.project.family
+                && format!("{}.{}", engine.version.major, engine.version.minor) == *group
+        })
         .max_by_key(|engine| (engine.kind == kind, engine.version))
 }
 
@@ -111,7 +114,7 @@ impl App {
             return;
         }
         let path = engine.path.clone();
-        let name = format!("Unreal Engine {}", engine.version);
+        let name = format!("{} {}", engine.family.label(), engine.version);
         self.start(key, None, move |_| {
             launch::launch_engine(&path)?;
             done(move |app| {
@@ -143,7 +146,7 @@ fn size(app: &App, engine: &Engine) -> String {
 
 fn card(app: &mut App, ui: &mut Ui, engine: &Engine, selected: bool) {
     let text = app.text.clone();
-    let name = format!("Unreal Engine {}", engine.version);
+    let name = format!("{} {}", engine.family.label(), engine.version);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &name));
@@ -241,6 +244,8 @@ fn source_name(source: Source) -> &'static str {
         Source::UserRegistry => "engines.source.userRegistry",
         Source::MachineRegistry => "engines.source.machineRegistry",
         Source::LegacyLauncher => "engines.source.legacyLauncher",
+        Source::UnityHub => "engines.source.unityHub",
+        Source::SystemPaths => "engines.source.systemPaths",
         Source::Folders => "engines.source.folders",
         Source::Manual => "engines.source.manual",
         Source::EditorSettings => "engines.source.editorSettings",
@@ -328,7 +333,7 @@ fn detail(app: &mut App, ui: &mut Ui, engine: &Engine) {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(76.0);
-                let name = format!("Unreal Engine {}", engine.version);
+                let name = format!("{} {}", engine.family.label(), engine.version);
                 label(ui, &name, 24.0, Weight::Bold, theme::TEXT);
                 ui.add_space(4.0);
                 let path = engine.path.display().to_string();

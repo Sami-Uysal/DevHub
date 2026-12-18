@@ -31,11 +31,26 @@ pub struct Locations {
     pub epic_data: Option<PathBuf>,
     pub program_data: Option<PathBuf>,
     pub unreal_settings: Option<PathBuf>,
+    pub unity_hub: Option<PathBuf>,
+    pub unity_roots: Vec<PathBuf>,
+    pub godot_settings: Option<PathBuf>,
+    pub godot_roots: Vec<PathBuf>,
 }
 
 impl Locations {
     pub fn system() -> Self {
         let local = paths::variable("LOCALAPPDATA").filter(|_| cfg!(windows));
+        let app_support = paths::app_support();
+        let unity_hub = app_support.as_ref().map(|dir| dir.join("UnityHub"));
+        let godot_settings = app_support.as_ref().map(|dir| {
+            dir.join(if cfg!(any(windows, target_os = "macos")) {
+                "Godot"
+            } else {
+                "godot"
+            })
+        });
+        let (unity_roots, godot_roots) =
+            system_engine_roots(local.as_deref(), app_support.as_deref());
         Self {
             registry: Registry::system(),
             epic_data: local.as_ref().map(|dir| dir.join("com.epicgames.eglv2")),
@@ -49,8 +64,12 @@ impl Locations {
             unreal_settings: if cfg!(windows) {
                 local.map(|dir| dir.join("UnrealEngine"))
             } else {
-                paths::app_support().map(|dir| dir.join("Epic").join("UnrealEngine"))
+                app_support.map(|dir| dir.join("Epic").join("UnrealEngine"))
             },
+            unity_hub,
+            unity_roots,
+            godot_settings,
+            godot_roots,
         }
     }
 
@@ -61,6 +80,89 @@ impl Locations {
             .filter(|dir| dir.is_dir())
             .or(self.epic_data.as_ref())
     }
+}
+
+fn system_engine_roots(
+    local_app_data: Option<&std::path::Path>,
+    app_support: Option<&std::path::Path>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut unity_roots = Vec::new();
+    let mut godot_roots = Vec::new();
+
+    if cfg!(windows) {
+        for path in [
+            r"C:\Program Files\Unity\Hub\Editor",
+            r"C:\Program Files\Unity",
+            r"D:\Unity\Hub\Editor",
+        ] {
+            unity_roots.push(PathBuf::from(path));
+        }
+        if let Some(local) = local_app_data {
+            unity_roots.push(local.join("Programs/Unity/Hub/Editor"));
+            godot_roots.push(local.join("Programs/Godot"));
+            let winget = local.join("Microsoft/WinGet/Packages");
+            for entry in std::fs::read_dir(winget).into_iter().flatten().flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("godotengine.")
+                {
+                    godot_roots.push(entry.path());
+                }
+            }
+        }
+        if let Some(home) = paths::variable("USERPROFILE") {
+            godot_roots.push(home.join("scoop/apps/godot/current"));
+            godot_roots.push(home.join("scoop/apps/godot-mono/current"));
+        }
+        godot_roots.push(PathBuf::from(r"C:\Program Files\Godot"));
+        godot_roots.push(PathBuf::from(
+            r"C:\Program Files (x86)\Steam\steamapps\common\Godot Engine",
+        ));
+    } else if cfg!(target_os = "macos") {
+        unity_roots.push(PathBuf::from("/Applications/Unity/Hub/Editor"));
+        unity_roots.push(PathBuf::from("/Applications"));
+        godot_roots.push(PathBuf::from("/Applications"));
+        if let Some(home) = paths::variable("HOME") {
+            godot_roots.push(home.join("Applications"));
+        }
+        if let Some(support) = app_support {
+            godot_roots.push(support.join("Steam/steamapps/common/Godot Engine"));
+        }
+    } else {
+        if let Some(home) = paths::variable("HOME") {
+            unity_roots.push(home.join("Unity/Hub/Editor"));
+            godot_roots.push(home.join(".local/bin"));
+        }
+        unity_roots.push(PathBuf::from("/opt/unity"));
+        godot_roots.push(PathBuf::from("/opt/godot"));
+        let data_home = paths::variable("XDG_DATA_HOME")
+            .or_else(|| paths::variable("HOME").map(|home| home.join(".local/share")));
+        if let Some(data_home) = data_home {
+            godot_roots.push(data_home.join("Steam/steamapps/common/Godot Engine"));
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for candidate in ["godot", "godot4", "godot.exe", "godot4.exe"] {
+                let file = dir.join(candidate);
+                if file.is_file() {
+                    godot_roots.push(file);
+                }
+            }
+        }
+    }
+
+    dedup_paths(&mut unity_roots);
+    dedup_paths(&mut godot_roots);
+    (unity_roots, godot_roots)
+}
+
+fn dedup_paths(list: &mut Vec<PathBuf>) {
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|path| seen.insert(paths::key(path)));
 }
 
 #[cfg_attr(windows, allow(dead_code))]

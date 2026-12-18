@@ -65,13 +65,15 @@ pub struct Copied {
     pub skipped: Vec<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Stats {
     pub blueprints: usize,
     pub assets: usize,
     pub maps: usize,
     pub cpp: usize,
     pub headers: usize,
+    pub scenes: usize,
+    pub scripts: usize,
 }
 
 pub fn clone_project(project: &Path, name: &str, control: &Control) -> Result<Copied, Error> {
@@ -176,10 +178,10 @@ pub fn delete_project(project: &Path, control: &Control) -> Result<(), Error> {
         std::slice::from_ref(&project.dir),
         &control.cancel,
         &|count, path| control.report(count as u64, 0, path),
-        &|directory, entries, build| {
+        &|directory, entries, engines| {
             let other =
                 directory != project.dir && !detected_projects(directory, entries).is_empty();
-            if other || build.is_some() {
+            if other || !engines.is_empty() {
                 *nested.lock().unwrap() = Some(directory.to_path_buf());
             }
         },
@@ -229,6 +231,12 @@ pub fn project_size(project: &Path, control: &Control) -> Result<u64, Error> {
 }
 
 pub fn folder_size(folder: &Path, control: &Control) -> Result<u64, Error> {
+    control.check()?;
+    if let Ok(item) = fs::metadata(folder)
+        && item.is_file()
+    {
+        return Ok(item.len());
+    }
     let mut size = 0;
     let mut pending = vec![folder.to_path_buf()];
     while let Some(path) = pending.pop() {

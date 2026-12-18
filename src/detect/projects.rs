@@ -271,46 +271,57 @@ pub(crate) fn association(path: &Path) -> Option<String> {
 
 fn editor_projects(locations: &Locations) -> Read<PathBuf> {
     let mut read = Read::default();
-    let Some(root) = &locations.unreal_settings else {
-        return read;
-    };
-    let folders = |dir: &Path| {
-        let mut folders = list(dir).unwrap_or_default();
-        folders.retain(|entry| entry.is_dir);
-        folders
-    };
-    let mut created = HashSet::new();
-    for version in folders(root) {
-        for platform in folders(&version.path.join("Saved").join("Config")) {
-            let file = platform.path.join("EditorSettings.ini");
-            let text = match text::read(&file) {
-                Ok(text) => text,
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => {
-                    read.errors.push(Error::new(Code::SourceRead, file, error));
-                    continue;
-                }
-            };
-            read.present = true;
-            let (recent, parents) = parse_editor_settings(&text);
-            read.items.extend(recent);
-            created.extend(parents.into_iter().map(paths::absolute));
+    if let Some(root) = &locations.unreal_settings {
+        let folders = |dir: &Path| {
+            let mut folders = list(dir).unwrap_or_default();
+            folders.retain(|entry| entry.is_dir);
+            folders
+        };
+        let mut created = HashSet::new();
+        for version in folders(root) {
+            for platform in folders(&version.path.join("Saved").join("Config")) {
+                let file = platform.path.join("EditorSettings.ini");
+                let text = match text::read(&file) {
+                    Ok(text) => text,
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        read.errors.push(Error::new(Code::SourceRead, file, error));
+                        continue;
+                    }
+                };
+                read.present = true;
+                let (recent, parents) = parse_editor_settings(&text);
+                read.items.extend(recent);
+                created.extend(parents.into_iter().map(paths::absolute));
+            }
+        }
+        let projects = |entries: &[Entry]| -> Vec<PathBuf> {
+            entries
+                .iter()
+                .filter(|entry| entry.is_project())
+                .map(|entry| entry.path.clone())
+                .collect()
+        };
+        for parent in created {
+            let entries = list(&parent).unwrap_or_default();
+            read.items.extend(projects(&entries));
+            for folder in entries.iter().filter(|entry| entry.is_dir) {
+                read.items
+                    .extend(projects(&list(&folder.path).unwrap_or_default()));
+            }
         }
     }
-    let projects = |entries: &[Entry]| -> Vec<PathBuf> {
-        entries
-            .iter()
-            .filter(|entry| entry.is_project())
-            .map(|entry| entry.path.clone())
-            .collect()
-    };
-    for parent in created {
-        let entries = list(&parent).unwrap_or_default();
-        read.items.extend(projects(&entries));
-        for folder in entries.iter().filter(|entry| entry.is_dir) {
-            read.items
-                .extend(projects(&list(&folder.path).unwrap_or_default()));
-        }
+    if let Some(hub) = &locations.unity_hub {
+        let unity = engines::unity::recent_projects(hub);
+        read.present |= unity.present;
+        read.errors.extend(unity.errors);
+        read.items.extend(unity.items);
+    }
+    if let Some(godot) = &locations.godot_settings {
+        let godot = engines::godot::recent_projects(godot);
+        read.present |= godot.present;
+        read.errors.extend(godot.errors);
+        read.items.extend(godot.items);
     }
     let mut seen = HashSet::new();
     read.items.retain(|path| seen.insert(paths::key(path)));
