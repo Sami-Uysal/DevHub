@@ -1,5 +1,13 @@
 # Değişiklik günlüğü
 
+## 1.0.0 — 2026-12-19
+
+DevHub'ın ilk `1.0.0` sürümü:
+
+- **Çoklu motor yönetimi:** Unreal Engine, Unity ve Godot proje tarama, motor algılama (Epic/Unity Hub/Godot), motor kulvarları (swimlanes) ve dinamik denetçi.
+- **Çoklu mağaza:** Unreal (Epic/Fab), Godot Asset Library (`addons/` kurulumu, path-traversal/symlink/ZIP-bomb koruması) ve Unity yerel `.unitypackage` Vault (tarama, metadata incelemesi ve `-importPackage`).
+- **3-OS paketleme ve CI:** Windows, Linux (`ubuntu-22.04`, AppImage `libxkbcommon-x11` kütüphaneleri dahil) ve macOS GitHub Releases iş akışları.
+
 ## 2.0.1 — 2026-12-18
 
 Linux ve macOS desteği ile çoklu platform Release paketlemesi eklendi.

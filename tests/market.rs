@@ -382,9 +382,18 @@ fn packaging_and_workflows_use_devhub_identity() {
         ".github/workflows/release.yml",
     ] {
         let workflow = fs::read_to_string(root.join(rel)).unwrap();
-        for os in ["windows-latest", "ubuntu-latest", "macos-latest"] {
+        for os in ["windows-latest", "ubuntu-22.04", "macos-latest"] {
             assert!(workflow.contains(os), "missing {os} in {rel}");
         }
+        assert!(
+            workflow.contains("libxkbcommon-x11-dev"),
+            "missing libxkbcommon-x11-dev in {rel}"
+        );
         assert!(workflow.contains("--locked"), "missing --locked in {rel}");
     }
+    let linux = fs::read_to_string(root.join("packaging/build-linux.sh")).unwrap();
+    assert!(
+        linux.contains("libxkbcommon-x11-0"),
+        "missing libxkbcommon-x11-0 in packaging/build-linux.sh"
+    );
 }
