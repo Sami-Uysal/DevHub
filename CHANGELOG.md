@@ -1,5 +1,10 @@
 # Değişiklik günlüğü
 
+## 1.0.1 — 2026-12-19
+
+- Aynı milisaniyede oluşan `.bak` yedek dosya adı çakışmaları benzersiz ek ile önlendi.
+- CI `rust-cache` anahtarına runner işletim sistemi (`matrix.os`) eklendi.
+
 ## 1.0.0 — 2026-12-19
 
 DevHub'ın ilk `1.0.0` sürümü:
