@@ -214,14 +214,27 @@ impl TextFile {
     pub fn back_up(&self) -> Result<PathBuf, Error> {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f");
-        let target = self.path.with_file_name(format!("{name}.{stamp}.bak"));
-        fs::File::create_new(&target)
-            .and_then(|mut file| {
-                file.write_all(&self.original)?;
-                file.sync_all()
-            })
-            .map_err(|error| Error::new(Code::FileWrite, &target, error))?;
-        Ok(target)
+        let mut attempt = 0u32;
+        loop {
+            let file_name = if attempt == 0 {
+                format!("{name}.{stamp}.bak")
+            } else {
+                format!("{name}.{stamp}-{attempt}.bak")
+            };
+            let target = self.path.with_file_name(file_name);
+            match fs::File::create_new(&target) {
+                Ok(mut file) => {
+                    file.write_all(&self.original)
+                        .and_then(|()| file.sync_all())
+                        .map_err(|error| Error::new(Code::FileWrite, &target, error))?;
+                    return Ok(target);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 1000 => {
+                    attempt += 1;
+                }
+                Err(error) => return Err(Error::new(Code::FileWrite, &target, error)),
+            }
+        }
     }
 }
 
