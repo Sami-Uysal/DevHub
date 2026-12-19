@@ -89,12 +89,37 @@ pub struct Item {
 
 impl Item {
     pub fn new(project: Project) -> Self {
+        let group = project.engine_version.as_deref().and_then(|version| {
+            version_group(version).or_else(|| {
+                (!version.is_empty() && version.chars().all(|c| c.is_ascii_digit()))
+                    .then(|| version.to_string())
+            })
+        });
         Self {
             path: project.path.to_string_lossy().into_owned(),
             key: paths::key(&project.path),
-            group: project.engine_version.as_deref().and_then(version_group),
+            group,
             search: searchable(&project.name),
             project,
+        }
+    }
+
+    pub fn badge_text(&self) -> String {
+        match &self.group {
+            Some(group) => format!("{} {group}", self.project.family.badge()),
+            None => self.project.family.badge().to_string(),
+        }
+    }
+
+    pub fn accessible_label(&self) -> String {
+        match &self.group {
+            Some(group) => format!(
+                "{}, {} {group}",
+                self.project.name,
+                self.project.family.badge()
+            ),
+            None if self.project.family.is_unreal() => self.project.name.clone(),
+            None => format!("{}, {}", self.project.name, self.project.family.badge()),
         }
     }
 

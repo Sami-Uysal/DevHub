@@ -8,12 +8,13 @@ use super::{
     state::{Item, size_key},
     theme::{self, Weight, font},
     widgets::{
-        Kind, action_row, button, card_frame, empty, fact, icon_at, icon_button_at, label,
-        separator, text_at,
+        Kind, action_row, button, card_frame, empty, engine_icon_at, fact, icon_at, icon_button_at,
+        label, segments, separator, text_at,
     },
 };
 use crate::{
     detect::{Engine, EngineKind, Source, SourceState, Version},
+    engines::{self, EngineFamily},
     launch,
     library::Folders,
 };
@@ -27,19 +28,33 @@ use std::sync::PoisonError;
 const HEIGHT: f32 = 104.0;
 
 pub fn engine_of<'a>(item: &Item, engines: &'a [Engine]) -> Option<&'a Engine> {
-    let group = item.group.as_ref()?;
-    let kind = if Version::parse(&item.project.version).is_some() {
-        EngineKind::Installed
-    } else {
-        EngineKind::Source
-    };
-    engines
-        .iter()
-        .filter(|engine| {
-            engine.family == item.project.family
-                && format!("{}.{}", engine.version.major, engine.version.minor) == *group
-        })
-        .max_by_key(|engine| (engine.kind == kind, engine.version))
+    match item.project.family {
+        EngineFamily::Unreal => {
+            let group = item.group.as_ref()?;
+            let kind = if Version::parse(&item.project.version).is_some() {
+                EngineKind::Installed
+            } else {
+                EngineKind::Source
+            };
+            engines
+                .iter()
+                .filter(|engine| {
+                    engine.family == EngineFamily::Unreal
+                        && format!("{}.{}", engine.version.major, engine.version.minor) == *group
+                })
+                .max_by_key(|engine| (engine.kind == kind, engine.version))
+        }
+        EngineFamily::Unity => item
+            .project
+            .engine_version
+            .as_deref()
+            .and_then(|version| engines::unity::match_engine(version, engines)),
+        EngineFamily::Godot => item
+            .project
+            .engine_version
+            .as_deref()
+            .and_then(|version| engines::godot::match_engine(version, engines)),
+    }
 }
 
 fn used_by<'a>(app: &App, items: &'a [Item], engine: &Engine) -> Vec<&'a Item> {
@@ -50,7 +65,20 @@ fn used_by<'a>(app: &App, items: &'a [Item], engine: &Engine) -> Vec<&'a Item> {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    let engines = app.engines.clone();
+    let all_engines = app.engines.clone();
+    let filter_id = Id::unique("engine-family-filter");
+    let mut selected_tab: usize = ui.ctx().data(|data| data.get_temp(filter_id)).unwrap_or(0);
+    let active_family = match selected_tab {
+        1 => Some(EngineFamily::Unreal),
+        2 => Some(EngineFamily::Unity),
+        3 => Some(EngineFamily::Godot),
+        _ => None,
+    };
+    let engines: Vec<Engine> = all_engines
+        .iter()
+        .filter(|engine| active_family.is_none_or(|family| engine.family == family))
+        .cloned()
+        .collect();
     let selected = engines
         .iter()
         .find(|engine| app.engine.as_ref() == Some(&engine.path))
@@ -69,6 +97,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.pick = Some(Pick::Folder(Folders::Engines));
             }
         });
+        if !all_engines.is_empty() {
+            let names = [
+                text.t("projects.all"),
+                EngineFamily::Unreal.label(),
+                EngineFamily::Unity.label(),
+                EngineFamily::Godot.label(),
+            ];
+            if let Some(next) = segments(ui, &names, selected_tab) {
+                selected_tab = next;
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(filter_id, selected_tab));
+            }
+            ui.add_space(6.0);
+        }
         scroll("engines").show(ui, |ui| {
             ui.set_width(ui.available_width() - super::SCROLL);
             if engines.is_empty() {
@@ -168,20 +210,43 @@ fn card(app: &mut App, ui: &mut Ui, engine: &Engine, selected: bool) {
         painter.rect_stroke(rect, theme::RADIUS_CARD, line, StrokeKind::Outside);
     }
     let tile = Rect::from_min_size(rect.min + vec2(20.0, 20.0), vec2(64.0, 64.0));
+    let style = theme::family_style(engine.family);
     let fill = if selected {
         ui.visuals()
             .selection
             .bg_fill
             .lerp_to_gamma(theme::BG, 0.45)
     } else {
-        theme::RAISED
+        style.fill
     };
-    painter.rect_filled(tile, 12, fill);
+    painter.rect(
+        tile,
+        12,
+        fill,
+        Stroke::new(
+            1.0,
+            if selected {
+                ui.visuals().selection.stroke.color
+            } else {
+                style.stroke
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    engine_icon_at(
+        ui,
+        pos2(tile.center().x, tile.center().y - 11.0),
+        engine.family,
+        16.0,
+        style.text,
+    );
+    let version_text = format!("{}.{}", engine.version.major, engine.version.minor);
+    let version_size = if version_text.len() > 4 { 10.5 } else { 13.5 };
     painter.text(
-        tile.center(),
+        pos2(tile.center().x, tile.center().y + 13.0),
         Align2::CENTER_CENTER,
-        format!("{}.{}", engine.version.major, engine.version.minor),
-        font(18.0, Weight::Bold),
+        version_text,
+        font(version_size, Weight::Bold),
         theme::TEXT,
     );
     response.on_hover_cursor(CursorIcon::PointingHand);
@@ -398,7 +463,13 @@ fn detail(app: &mut App, ui: &mut Ui, engine: &Engine) {
                 let name = text.t("engines.openFolder");
                 if action_row(ui, icon::FOLDER, name, theme::TEXT_MID).clicked() {
                     let path = engine.path.clone();
-                    app.quietly(move |_| launch::open(&path));
+                    app.quietly(move |_| {
+                        if path.is_file() {
+                            launch::show_in_folder(&path)
+                        } else {
+                            launch::open(&path)
+                        }
+                    });
                 }
                 ui.add_space(24.0);
             });

@@ -1,9 +1,10 @@
 use super::theme::{self, Weight, font};
+use crate::engines::EngineFamily;
 use eframe::egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Key, Label,
     Margin, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
     TextureHandle, Ui, UiBuilder, Vec2, WidgetInfo,
-    epaint::RectShape,
+    epaint::{PathShape, RectShape},
     pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
@@ -46,6 +47,105 @@ pub fn icon_at(ui: &Ui, center: Pos2, icon: &str, size: f32, color: Color32) {
 
 pub fn filled_icon_at(ui: &Ui, center: Pos2, icon: &str, size: f32, color: Color32) {
     glyph_at(ui, center, icon, font(size, Weight::Filled), color);
+}
+
+pub fn engine_icon_at(ui: &Ui, center: Pos2, family: EngineFamily, size: f32, color: Color32) {
+    let painter = ui.painter();
+    let r = size * 0.46;
+    let stroke_w = (size * 0.1).clamp(1.1, 2.0);
+    let stroke = Stroke::new(stroke_w, color);
+    let pt = |nx: f32, ny: f32| pos2(center.x + nx * r, center.y + ny * r);
+    match family {
+        EngineFamily::Unreal => {
+            painter.circle_stroke(center, r, stroke);
+            let u = vec![
+                pt(-0.34, -0.42),
+                pt(-0.34, 0.12),
+                pt(-0.22, 0.36),
+                pt(0.0, 0.44),
+                pt(0.24, 0.34),
+                pt(0.34, 0.12),
+                pt(0.34, -0.42),
+            ];
+            painter.add(PathShape::line(u, stroke));
+            painter.line_segment([pt(-0.46, -0.42), pt(-0.20, -0.42)], stroke);
+            painter.line_segment([pt(0.20, -0.42), pt(0.46, -0.42)], stroke);
+        }
+        EngineFamily::Unity => {
+            let outer = vec![
+                pt(0.0, -0.98),
+                pt(0.86, -0.48),
+                pt(0.86, 0.48),
+                pt(0.0, 0.98),
+                pt(-0.86, 0.48),
+                pt(-0.86, -0.48),
+            ];
+            painter.add(PathShape::closed_line(outer, stroke));
+            painter.line_segment([pt(0.0, 0.0), pt(0.0, 0.96)], stroke);
+            painter.line_segment([pt(0.0, 0.0), pt(-0.84, -0.47)], stroke);
+            painter.line_segment([pt(0.0, 0.0), pt(0.84, -0.47)], stroke);
+        }
+        EngineFamily::Godot => {
+            let head = vec![
+                pt(-0.88, -0.08),
+                pt(-0.74, -0.62),
+                pt(-0.40, -0.44),
+                pt(-0.20, -0.86),
+                pt(0.20, -0.86),
+                pt(0.40, -0.44),
+                pt(0.74, -0.62),
+                pt(0.88, -0.08),
+                pt(0.82, 0.42),
+                pt(0.38, 0.42),
+                pt(0.26, 0.62),
+                pt(-0.26, 0.62),
+                pt(-0.38, 0.42),
+                pt(-0.82, 0.42),
+            ];
+            painter.add(PathShape::closed_line(head, stroke));
+            painter.circle_filled(pt(-0.36, -0.02), (r * 0.22).max(1.0), color);
+            painter.circle_filled(pt(0.36, -0.02), (r * 0.22).max(1.0), color);
+            let jaw = vec![
+                pt(-0.62, 0.64),
+                pt(-0.26, 0.88),
+                pt(0.26, 0.88),
+                pt(0.62, 0.64),
+            ];
+            painter.add(PathShape::line(jaw, stroke));
+        }
+    }
+}
+
+pub fn engine_badge(ui: &Ui, min: Pos2, family: EngineFamily, label: &str, backdrop: bool) -> Rect {
+    let style = theme::family_style(family);
+    let text_galley = galley(ui, label, font(11.5, Weight::Semibold), style.text, 160.0);
+    let height = 22.0;
+    let width = 26.0 + text_galley.size().x + 8.0;
+    let rect = Rect::from_min_size(min, vec2(width, height));
+    let painter = ui.painter();
+    if backdrop {
+        painter.rect_filled(rect.expand(1.0), 7, Color32::from_black_alpha(150));
+    }
+    painter.rect(
+        rect,
+        6,
+        style.fill,
+        Stroke::new(1.0, style.stroke),
+        StrokeKind::Inside,
+    );
+    engine_icon_at(
+        ui,
+        pos2(rect.left() + 12.0, rect.center().y),
+        family,
+        12.0,
+        style.text,
+    );
+    let text_pos = pos2(
+        rect.left() + 23.0,
+        rect.center().y - text_galley.size().y / 2.0,
+    );
+    painter.galley(text_pos, text_galley, style.text);
+    rect
 }
 
 fn glyph_at(ui: &Ui, center: Pos2, icon: &str, font: FontId, color: Color32) {

@@ -5,11 +5,11 @@ use super::{
     state::{Item, Sort},
     theme::{self, Weight, font},
     widgets::{
-        Kind, Search, button, choice, empty, focus_ring, galley, icon_at, icon_button, menu_item,
-        picture, star, text_at,
+        Kind, Search, button, choice, empty, engine_badge, engine_icon_at, focus_ring, icon_at,
+        icon_button, menu_item, picture, star, text_at,
     },
 };
-use crate::{detect::compare_versions, library::Folders, paths};
+use crate::{detect::compare_versions, engines::EngineFamily, library::Folders, paths};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Popup, Rect,
     Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
@@ -34,7 +34,8 @@ const SORTS: [(Sort, &str); 3] = [
 #[derive(Default)]
 pub struct View {
     pub search: String,
-    pub group: Option<Option<String>>,
+    pub family: Option<EngineFamily>,
+    pub group: Option<(EngineFamily, Option<String>)>,
     pub tags: BTreeSet<String>,
     pub selected: Option<String>,
     shown: usize,
@@ -43,12 +44,16 @@ pub struct View {
 impl View {
     fn clear(&mut self) {
         self.search.clear();
+        self.family = None;
         self.group = None;
         self.tags.clear();
     }
 
     fn filtered(&self) -> bool {
-        !self.search.trim().is_empty() || self.group.is_some() || !self.tags.is_empty()
+        !self.search.trim().is_empty()
+            || self.family.is_some()
+            || self.group.is_some()
+            || !self.tags.is_empty()
     }
 }
 
@@ -68,7 +73,12 @@ fn arrange(app: &App, items: &[Item]) -> Vec<usize> {
         .filter(|(_, item)| {
             let tags = app.data.tags.get(&item.key);
             item.search.contains(&wanted)
-                && view.group.as_ref().is_none_or(|group| *group == item.group)
+                && view
+                    .family
+                    .is_none_or(|family| item.project.family == family)
+                && view.group.as_ref().is_none_or(|(family, group)| {
+                    item.project.family == *family && item.group == *group
+                })
                 && view
                     .tags
                     .iter()
@@ -78,8 +88,14 @@ fn arrange(app: &App, items: &[Item]) -> Vec<usize> {
         .collect();
     let favorite = |item: &Item| app.data.favorites.contains(&item.key);
     let sort = app.settings.sort;
+    let swimlanes = view.family.is_none();
     shown.sort_by(|left, right| {
         let (left, right) = (&items[*left], &items[*right]);
+        let family = if swimlanes || sort == Sort::Engine {
+            left.project.family.cmp(&right.project.family)
+        } else {
+            Ordering::Equal
+        };
         let group = if sort == Sort::Engine {
             by_version(&left.group, &right.group)
         } else {
@@ -91,7 +107,8 @@ fn arrange(app: &App, items: &[Item]) -> Vec<usize> {
         } else {
             b.last_modified.total_cmp(&a.last_modified)
         };
-        group
+        family
+            .then(group)
             .then(favorite(right).cmp(&favorite(left)))
             .then(order)
             .then(a.path.cmp(&b.path))
@@ -101,10 +118,25 @@ fn arrange(app: &App, items: &[Item]) -> Vec<usize> {
 
 pub fn filters(app: &mut App, ui: &mut Ui) {
     let items = app.projects.clone();
-    let mut groups: BTreeMap<Option<String>, usize> = BTreeMap::new();
+    let engines = app.engines.clone();
+    if items.is_empty() {
+        return;
+    }
+    let mut family_counts = [0usize; 3];
+    let mut groups: BTreeMap<(EngineFamily, Option<String>), usize> = BTreeMap::new();
     let mut tags: BTreeMap<String, usize> = BTreeMap::new();
     for item in items.iter() {
-        *groups.entry(item.group.clone()).or_default() += 1;
+        let idx = family_index(item.project.family);
+        family_counts[idx] += 1;
+        if app
+            .view
+            .family
+            .is_none_or(|family| item.project.family == family)
+        {
+            *groups
+                .entry((item.project.family, item.group.clone()))
+                .or_default() += 1;
+        }
         for tag in app.data.tags.get(&item.key).into_iter().flatten() {
             *tags.entry(tag.clone()).or_default() += 1;
         }
@@ -114,32 +146,69 @@ pub fn filters(app: &mut App, ui: &mut Ui) {
         .view
         .group
         .as_ref()
-        .is_some_and(|group| !groups.contains_key(group))
+        .is_some_and(|key| !groups.contains_key(key))
         && !app.scanning
     {
         app.view.group = None;
     }
-    if items.is_empty() {
-        return;
-    }
     let mut groups: Vec<_> = groups.into_iter().collect();
-    groups.sort_by(|left, right| by_version(&left.0, &right.0));
+    groups.sort_by(|left, right| {
+        left.0
+            .0
+            .cmp(&right.0.0)
+            .then(by_version(&left.0.1, &right.0.1))
+    });
     let text = app.text.clone();
     ScrollArea::vertical()
         .id_salt("filters")
         .auto_shrink(false)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            heading(ui, text.t("projects.engineOverview"));
+            for family in EngineFamily::ALL {
+                let count = family_counts[family_index(family)];
+                if count == 0 {
+                    continue;
+                }
+                let versions = engines
+                    .iter()
+                    .filter(|engine| engine.family == family)
+                    .count();
+                let on = app.view.family == Some(family);
+                let summary = text.tf(
+                    "projects.familySummary",
+                    &[("projects", &count), ("versions", &versions)],
+                );
+                if family_card(ui, family, &summary, on) {
+                    app.view.family = if on { None } else { Some(family) };
+                    if app.view.group.as_ref().is_some_and(|(fam, _)| {
+                        Some(*fam) != app.view.family && app.view.family.is_some()
+                    }) {
+                        app.view.group = None;
+                    }
+                }
+            }
+            ui.add_space(10.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             heading(ui, text.t("projects.engineVersionFilter"));
             let all = text.t("projects.all");
-            if filter(ui, None, all, items.len(), app.view.group.is_none()) {
+            let total_in_family = groups.iter().map(|(_, count)| *count).sum();
+            if filter(
+                ui,
+                None,
+                None,
+                all,
+                total_in_family,
+                app.view.group.is_none(),
+            ) {
                 app.view.group = None;
             }
-            for (group, count) in groups {
-                let name = group_name(app, &group);
-                let on = app.view.group.as_ref() == Some(&group);
-                if filter(ui, None, &name, count, on) {
-                    app.view.group = if on { None } else { Some(group) };
+            for ((family, group), count) in groups {
+                let name = group_name(app, family, &group);
+                let key = (family, group);
+                let on = app.view.group.as_ref() == Some(&key);
+                if filter(ui, None, Some(family), &name, count, on) {
+                    app.view.group = if on { None } else { Some(key) };
                 }
             }
             if !tags.is_empty() {
@@ -148,7 +217,7 @@ pub fn filters(app: &mut App, ui: &mut Ui) {
             }
             for (tag, count) in tags {
                 let on = app.view.tags.contains(&tag);
-                if filter(ui, Some(theme::tag_color(&tag)), &tag, count, on)
+                if filter(ui, Some(theme::tag_color(&tag)), None, &tag, count, on)
                     && !app.view.tags.remove(&tag)
                 {
                     app.view.tags.insert(tag);
@@ -158,9 +227,71 @@ pub fn filters(app: &mut App, ui: &mut Ui) {
         });
 }
 
-fn group_name(app: &App, group: &Option<String>) -> String {
+fn family_index(family: EngineFamily) -> usize {
+    match family {
+        EngineFamily::Unreal => 0,
+        EngineFamily::Unity => 1,
+        EngineFamily::Godot => 2,
+    }
+}
+
+fn family_card(ui: &mut Ui, family: EngineFamily, summary: &str, on: bool) -> bool {
+    let (space, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+    let rect = space.shrink2(vec2(12.0, 0.0));
+    let response = response.with_new_rect(rect);
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            Role::Button,
+            true,
+            on,
+            format!("{}, {summary}", family.label()),
+        )
+    });
+    let (fill, stroke) = if on {
+        (theme::CARD_SELECTED, ui.visuals().selection.stroke)
+    } else if response.hovered() {
+        (theme::CARD_HOVER, Stroke::new(1.0, theme::LINE))
+    } else {
+        (theme::CARD, Stroke::new(1.0, theme::LINE))
+    };
+    ui.painter()
+        .rect(rect, 10, fill, stroke, StrokeKind::Inside);
+    let style = theme::family_style(family);
+    engine_icon_at(
+        ui,
+        pos2(rect.left() + 20.0, rect.center().y),
+        family,
+        16.0,
+        style.text,
+    );
+    let left = rect.left() + 38.0;
+    let width = rect.right() - left - 10.0;
+    text_at(
+        ui,
+        pos2(left, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        family.label(),
+        font(theme::SMALL, Weight::Semibold),
+        theme::TEXT,
+        width,
+    );
+    text_at(
+        ui,
+        pos2(left, rect.center().y + 9.0),
+        Align2::LEFT_CENTER,
+        summary,
+        font(11.5, Weight::Regular),
+        theme::TEXT_MUTED,
+        width,
+    );
+    focus_ring(ui, &response, 10);
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn group_name(app: &App, family: EngineFamily, group: &Option<String>) -> String {
     match group {
-        Some(version) => format!("UE {version}"),
+        Some(version) => format!("{} {version}", family.badge()),
         None => app.t("projects.unknownEngineVersion"),
     }
 }
@@ -179,7 +310,14 @@ fn heading(ui: &mut Ui, text: &str) {
     );
 }
 
-fn filter(ui: &mut Ui, dot: Option<Color32>, name: &str, count: usize, on: bool) -> bool {
+fn filter(
+    ui: &mut Ui,
+    dot: Option<Color32>,
+    family: Option<EngineFamily>,
+    name: &str,
+    count: usize,
+    on: bool,
+) -> bool {
     let (space, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let rect = space.shrink2(vec2(12.0, 0.0));
@@ -194,6 +332,10 @@ fn filter(ui: &mut Ui, dot: Option<Color32>, name: &str, count: usize, on: bool)
     let mut left = rect.left() + 16.0;
     if let Some(color) = dot {
         ui.painter().circle_filled(pos2(left + 6.0, y), 5.0, color);
+        left += 22.0;
+    } else if let Some(family) = family {
+        let style = theme::family_style(family);
+        engine_icon_at(ui, pos2(left + 6.0, y), family, 13.0, style.text);
         left += 22.0;
     }
     let (weight, color) = if on {
@@ -239,6 +381,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let selected = selected.map(|item| item.key.clone());
     page(app.page_margin(), ui, |ui| {
         header(app, ui);
+        if !items.is_empty() {
+            family_tabs(app, ui, &items);
+        }
         problems(app, ui);
         if shown.is_empty() {
             nothing(app, ui);
@@ -248,6 +393,201 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             grid(app, ui, &items, &shown, selected.as_deref());
         }
     });
+}
+
+fn family_tabs(app: &mut App, ui: &mut Ui, items: &[Item]) {
+    let mut counts = [0usize; 3];
+    for item in items {
+        counts[family_index(item.project.family)] += 1;
+    }
+    let families_active = counts.iter().filter(|c| **c > 0).count();
+    let total = items.len();
+    let text = app.text.clone();
+    let compact = ui.available_width() < 680.0;
+    let width = ui.available_width() - SCROLL;
+    let summary = if width >= 720.0 {
+        let engines = app.engines.len();
+        Some(text.tf(
+            "projects.engineSummary",
+            &[("families", &families_active), ("engines", &engines)],
+        ))
+    } else {
+        None
+    };
+
+    let tabs: [(Option<EngineFamily>, String); 4] = [
+        (None, format!("{} ({total})", text.t("projects.all"))),
+        (
+            Some(EngineFamily::Unreal),
+            format!(
+                "{} ({})",
+                if compact {
+                    EngineFamily::Unreal.badge()
+                } else {
+                    EngineFamily::Unreal.label()
+                },
+                counts[0]
+            ),
+        ),
+        (
+            Some(EngineFamily::Unity),
+            format!("{} ({})", EngineFamily::Unity.label(), counts[1]),
+        ),
+        (
+            Some(EngineFamily::Godot),
+            format!("{} ({})", EngineFamily::Godot.label(), counts[2]),
+        ),
+    ];
+
+    let bar_h = 44.0;
+    let (row_rect, _) = ui.allocate_exact_size(vec2(width.max(240.0), bar_h), Sense::hover());
+    let bar_w = if let Some(summary) = &summary {
+        let s_font = font(12.0, Weight::Medium);
+        let s_w = ui
+            .painter()
+            .layout_no_wrap(summary.clone(), s_font.clone(), theme::TEXT_MID)
+            .size()
+            .x
+            + 30.0;
+        let chip_rect = Rect::from_min_max(
+            pos2(row_rect.right() - s_w, row_rect.center().y - 14.0),
+            pos2(row_rect.right(), row_rect.center().y + 14.0),
+        );
+        ui.painter().rect(
+            chip_rect,
+            14,
+            theme::CARD,
+            Stroke::new(1.0, theme::LINE),
+            StrokeKind::Inside,
+        );
+        ui.painter().circle_filled(
+            pos2(chip_rect.left() + 12.0, chip_rect.center().y),
+            3.5,
+            theme::SUCCESS,
+        );
+        text_at(
+            ui,
+            pos2(chip_rect.left() + 21.0, chip_rect.center().y),
+            Align2::LEFT_CENTER,
+            summary,
+            s_font,
+            theme::TEXT_MID,
+            s_w - 28.0,
+        );
+        (row_rect.width() - s_w - 14.0).max(240.0)
+    } else {
+        row_rect.width()
+    };
+
+    let bar_rect = Rect::from_min_size(row_rect.min, vec2(bar_w, bar_h));
+    ui.painter().rect(
+        bar_rect,
+        12,
+        theme::CARD,
+        Stroke::new(1.0, theme::LINE),
+        StrokeKind::Inside,
+    );
+
+    let tab_font = font(theme::BODY, Weight::Medium);
+    let pad = 4.0;
+    let available = bar_rect.width() - pad * 2.0;
+    let natural_widths: Vec<f32> = tabs
+        .iter()
+        .map(|(fam, label)| {
+            let icon_w = if fam.is_some() { 20.0 } else { 0.0 };
+            let text_w = ui
+                .painter()
+                .layout_no_wrap(label.clone(), tab_font.clone(), theme::TEXT)
+                .size()
+                .x;
+            text_w + icon_w + 26.0
+        })
+        .collect();
+    let total_natural: f32 = natural_widths.iter().sum();
+    let scale = if total_natural > available && total_natural > 0.0 {
+        available / total_natural
+    } else {
+        1.0
+    };
+
+    let mut left = bar_rect.left() + pad;
+    for ((family, label), nat_w) in tabs.into_iter().zip(natural_widths) {
+        let tab_w = nat_w * scale;
+        let place = Rect::from_min_size(
+            pos2(left, bar_rect.top() + pad),
+            vec2(tab_w, bar_h - pad * 2.0),
+        );
+        left = place.right();
+        let on = app.view.family == family;
+        let id = Id::unique(("family-tab", family.map_or("all", EngineFamily::as_str)));
+        let response = ui.interact(place, id, Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, &label));
+        let color = if on {
+            ui.painter().rect_filled(place, 9, theme::RAISED);
+            theme::TEXT
+        } else if response.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        };
+        let mut content_x = place.left() + 12.0 * scale;
+        let icon_w = if family.is_some() && scale >= 0.7 {
+            19.0
+        } else {
+            0.0
+        };
+        let text_space = (place.width() - icon_w - 20.0 * scale).max(16.0);
+        let text_galley = ui.painter().layout_no_wrap(
+            label.clone(),
+            font(
+                theme::BODY,
+                if on { Weight::Semibold } else { Weight::Medium },
+            ),
+            color,
+        );
+        let group_w = (icon_w + text_galley.size().x).min(place.width() - 10.0);
+        content_x = content_x.max(place.center().x - group_w / 2.0);
+        if let Some(fam) = family
+            && icon_w > 0.0
+        {
+            let icon_col = if on || response.hovered() {
+                theme::family_style(fam).text
+            } else {
+                theme::TEXT_MUTED
+            };
+            engine_icon_at(
+                ui,
+                pos2(content_x + 7.0, place.center().y),
+                fam,
+                13.5,
+                icon_col,
+            );
+            content_x += icon_w;
+        }
+        text_at(
+            ui,
+            pos2(content_x, place.center().y),
+            Align2::LEFT_CENTER,
+            &label,
+            font(
+                theme::BODY,
+                if on { Weight::Semibold } else { Weight::Medium },
+            ),
+            color,
+            text_space,
+        );
+        focus_ring(ui, &response, 9);
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            app.view.family = family;
+            if let Some((fam, _)) = app.view.group
+                && let Some(selected_fam) = family
+                && fam != selected_fam
+            {
+                app.view.group = None;
+            }
+        }
+    }
+    ui.add_space(6.0);
 }
 
 fn header(app: &mut App, ui: &mut Ui) {
@@ -454,26 +794,46 @@ fn nothing(app: &mut App, ui: &mut Ui) {
 }
 
 pub enum Line<'a> {
-    Heading(&'a Option<String>, usize),
+    FamilyHeading(EngineFamily, usize),
+    VersionHeading(EngineFamily, &'a Option<String>, usize),
     Items(&'a [usize]),
 }
 
 fn lines<'a>(
     items: &'a [Item],
     shown: &'a [usize],
-    grouped: bool,
+    by_version_group: bool,
+    swimlanes: bool,
     per_line: usize,
 ) -> Vec<Line<'a>> {
-    if !grouped {
-        return shown.chunks(per_line).map(Line::Items).collect();
-    }
-    shown
-        .chunk_by(|left, right| items[*left].group == items[*right].group)
-        .flat_map(|group| {
-            std::iter::once(Line::Heading(&items[group[0]].group, group.len()))
+    if by_version_group {
+        return shown
+            .chunk_by(|left, right| {
+                items[*left].project.family == items[*right].project.family
+                    && items[*left].group == items[*right].group
+            })
+            .flat_map(|group| {
+                let first = &items[group[0]];
+                std::iter::once(Line::VersionHeading(
+                    first.project.family,
+                    &first.group,
+                    group.len(),
+                ))
                 .chain(group.chunks(per_line).map(Line::Items))
-        })
-        .collect()
+            })
+            .collect();
+    }
+    if swimlanes {
+        return shown
+            .chunk_by(|left, right| items[*left].project.family == items[*right].project.family)
+            .flat_map(|group| {
+                let family = items[group[0]].project.family;
+                std::iter::once(Line::FamilyHeading(family, group.len()))
+                    .chain(group.chunks(per_line).map(Line::Items))
+            })
+            .collect();
+    }
+    shown.chunks(per_line).map(Line::Items).collect()
 }
 
 fn virtual_lines(
@@ -486,7 +846,7 @@ fn virtual_lines(
     mut draw: impl FnMut(&mut App, &mut Ui, Rect, &[usize]),
 ) {
     let size = |line: &Line<'_>| match line {
-        Line::Heading(..) => HEADING,
+        Line::FamilyHeading(..) | Line::VersionHeading(..) => HEADING,
         Line::Items(_) => height + gap,
     };
     let total: f32 = lines.iter().map(size).sum::<f32>() + 12.0;
@@ -504,14 +864,40 @@ fn virtual_lines(
                     vec2(width, size(line) - gap),
                 );
                 match line {
-                    Line::Heading(group, count) => {
-                        let name = group_name(app, group);
-                        let name_font = font(theme::BODY, Weight::Semibold);
-                        let at = pos2(place.left(), origin.y + top + 16.0);
+                    Line::FamilyHeading(family, count) => {
+                        let style = theme::family_style(*family);
+                        let cy = origin.y + top + 18.0;
+                        engine_icon_at(ui, pos2(place.left() + 8.0, cy), *family, 15.0, style.text);
+                        let name_font = font(15.0, Weight::Semibold);
                         let anchor = Align2::LEFT_CENTER;
                         let drawn = text_at(
                             ui,
-                            at,
+                            pos2(place.left() + 24.0, cy),
+                            anchor,
+                            family.label(),
+                            name_font,
+                            theme::TEXT,
+                            width * 0.6,
+                        );
+                        let label = plural(app, "projects.count", *count);
+                        ui.painter().text(
+                            pos2(drawn.right() + 12.0, cy),
+                            anchor,
+                            label,
+                            font(theme::SMALL, Weight::Regular),
+                            theme::TEXT_MUTED,
+                        );
+                    }
+                    Line::VersionHeading(family, group, count) => {
+                        let style = theme::family_style(*family);
+                        let cy = origin.y + top + 16.0;
+                        engine_icon_at(ui, pos2(place.left() + 8.0, cy), *family, 14.0, style.text);
+                        let name = group_name(app, *family, group);
+                        let name_font = font(theme::BODY, Weight::Semibold);
+                        let anchor = Align2::LEFT_CENTER;
+                        let drawn = text_at(
+                            ui,
+                            pos2(place.left() + 22.0, cy),
                             anchor,
                             &name,
                             name_font,
@@ -519,7 +905,7 @@ fn virtual_lines(
                             width * 0.7,
                         );
                         ui.painter().text(
-                            pos2(drawn.right() + 10.0, at.y),
+                            pos2(drawn.right() + 10.0, cy),
                             anchor,
                             count.to_string(),
                             font(theme::SMALL, Weight::Regular),
@@ -535,8 +921,9 @@ fn virtual_lines(
 }
 
 fn grid(app: &mut App, ui: &mut Ui, items: &[Item], shown: &[usize], selected: Option<&str>) {
-    let grouped = app.settings.sort == Sort::Engine;
-    let lines = |columns| lines(items, shown, grouped, columns);
+    let by_version_group = app.settings.sort == Sort::Engine;
+    let swimlanes = app.view.family.is_none() && !by_version_group;
+    let lines = |columns| lines(items, shown, by_version_group, swimlanes, columns);
     cards(app, ui, "grid", lines, |app, ui, rect, index| {
         let item = &items[index];
         card(app, ui, rect, item, selected == Some(&item.key));
@@ -567,8 +954,9 @@ pub fn cards<'a>(
 }
 
 fn list(app: &mut App, ui: &mut Ui, items: &[Item], shown: &[usize], selected: Option<&str>) {
-    let grouped = app.settings.sort == Sort::Engine;
-    let lines = lines(items, shown, grouped, 1);
+    let by_version_group = app.settings.sort == Sort::Engine;
+    let swimlanes = app.view.family.is_none() && !by_version_group;
+    let lines = lines(items, shown, by_version_group, swimlanes, 1);
     virtual_lines(app, ui, "list", &lines, ROW, 8.0, |app, ui, rect, row| {
         let item = &items[row[0]];
         list_row(app, ui, rect, item, selected == Some(&item.key));
@@ -577,10 +965,7 @@ fn list(app: &mut App, ui: &mut Ui, items: &[Item], shown: &[usize], selected: O
 
 fn base(app: &mut App, ui: &mut Ui, rect: Rect, item: &Item, selected: bool) -> Response {
     let response = ui.interact(rect, Id::unique(("project", &item.key)), Sense::click());
-    let name = match &item.group {
-        Some(group) => format!("{}, UE {group}", item.project.name),
-        None => item.project.name.clone(),
-    };
+    let name = item.accessible_label();
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &name));
     if response.clicked() || response.secondary_clicked() {
         app.view.selected = Some(item.key.clone());
@@ -643,6 +1028,14 @@ fn card(app: &mut App, ui: &mut Ui, rect: Rect, item: &Item, selected: bool) {
     let texture = app.thumbs.get(ui.ctx(), &item.project);
     let image = card_image(ui, rect, texture.as_ref());
     outline(ui, rect, &response, selected);
+    let badge_text = item.badge_text();
+    engine_badge(
+        ui,
+        rect.min + vec2(10.0, 10.0),
+        item.project.family,
+        &badge_text,
+        true,
+    );
     let favorite = app.data.favorites.contains(&item.key);
     if favorite || response.hovered() || ui.rect_contains_pointer(rect) {
         let center = pos2(rect.right() - 24.0, rect.top() + 24.0);
@@ -672,38 +1065,68 @@ fn card(app: &mut App, ui: &mut Ui, rect: Rect, item: &Item, selected: bool) {
         .size(item)
         .map(|size| format::size(size, &app.text))
         .unwrap_or_default();
+    let date = format::date(item.project.last_modified, &app.text);
+    let branch = app
+        .settings
+        .git
+        .then(|| app.git.get(&item.key))
+        .flatten()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|status| status.branch.as_deref());
+    let right_text = if branch.is_some() {
+        if size.is_empty() {
+            date.clone()
+        } else {
+            format!("{size} · {date}")
+        }
+    } else {
+        size
+    };
     let anchor = Align2::RIGHT_CENTER;
-    let right = pos2(rect.right() - 14.0, y);
-    let size = text_at(
+    let right_pos = pos2(rect.right() - 14.0, y);
+    let right_rect = text_at(
         ui,
-        right,
+        right_pos,
         anchor,
-        &size,
+        &right_text,
         muted.clone(),
         theme::TEXT_MUTED,
-        width,
+        width * 0.58,
     );
-    let mut left = left;
-    if let Some(group) = &item.group {
-        let version = format!("UE {group}");
-        let bold = font(theme::SMALL, Weight::Semibold);
-        let place = pos2(left, y);
-        let anchor = Align2::LEFT_CENTER;
-        left = text_at(ui, place, anchor, &version, bold, theme::TEXT_MID, width).right() + 12.0;
-    }
-    let date = format::date(item.project.last_modified, &app.text);
-    let space = size.left() - left - 8.0;
-    if space > 24.0 {
-        let place = pos2(left, y);
-        text_at(
-            ui,
-            place,
-            Align2::LEFT_CENTER,
-            &date,
-            muted,
-            theme::TEXT_MUTED,
-            space,
-        );
+    let left_limit = right_rect.left() - 8.0;
+    if let Some(branch) = branch {
+        let space = left_limit - left - 18.0;
+        if space > 20.0 {
+            icon_at(
+                ui,
+                pos2(left + 6.0, y),
+                icon::GIT_BRANCH,
+                13.0,
+                theme::TEXT_MUTED,
+            );
+            text_at(
+                ui,
+                pos2(left + 17.0, y),
+                Align2::LEFT_CENTER,
+                branch,
+                font(theme::SMALL, Weight::Medium),
+                theme::TEXT_MID,
+                space,
+            );
+        }
+    } else {
+        let space = left_limit - left;
+        if space > 24.0 {
+            text_at(
+                ui,
+                pos2(left, y),
+                Align2::LEFT_CENTER,
+                &date,
+                muted,
+                theme::TEXT_MUTED,
+                space,
+            );
+        }
     }
 }
 
@@ -752,32 +1175,34 @@ fn list_row(app: &mut App, ui: &mut Ui, rect: Rect, item: &Item, selected: bool)
     let anchor = Align2::LEFT_CENTER;
     text_at(
         ui,
-        pos2(left, y - 11.0),
+        pos2(left, y - 12.0),
         anchor,
         &item.project.name,
         name,
         theme::TEXT,
         width,
     );
-    let version = item
-        .group
-        .as_ref()
-        .map(|group| format!("UE {group}   "))
-        .unwrap_or_default();
-    let bold = font(theme::SMALL, Weight::Semibold);
-    let version = galley(ui, &version, bold, theme::TEXT_MID, width);
-    let place = pos2(left, y + 11.0 - version.size().y / 2.0);
-    let used = version.size().x;
-    ui.painter().galley(place, version, theme::TEXT_MID);
-    text_at(
+    let badge_text = item.badge_text();
+    let badge_rect = engine_badge(
         ui,
-        pos2(left + used, y + 11.0),
-        anchor,
-        &item.folder(),
-        muted,
-        theme::TEXT_MUTED,
-        width - used,
+        pos2(left, y + 2.0),
+        item.project.family,
+        &badge_text,
+        false,
     );
+    let folder_left = badge_rect.right() + 10.0;
+    let folder_space = (right - folder_left - 8.0).max(0.0);
+    if folder_space > 24.0 {
+        text_at(
+            ui,
+            pos2(folder_left, badge_rect.center().y),
+            anchor,
+            &item.folder(),
+            muted,
+            theme::TEXT_MUTED,
+            folder_space,
+        );
+    }
 }
 
 pub fn favorite_button(app: &mut App, ui: &mut Ui, rect: Rect, item: &Item, badge: bool) {

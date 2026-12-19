@@ -13,8 +13,8 @@
   },
   "projects": {
     "title": "项目",
-    "addProject": "添加项目文件（.uproject）",
-    "dragDrop": "拖放项目文件夹或 .uproject 文件即可添加",
+    "addProject": "添加项目（.uproject、project.godot、Unity 文件夹）",
+    "dragDrop": "拖放项目文件夹、.uproject 或 project.godot 文件即可添加",
     "search": "搜索项目",
     "version": "版本：",
     "open": "打开",
@@ -60,7 +60,7 @@
     "noMatch": "没有匹配的项目",
     "noMatchDesc": "没有符合搜索和筛选条件的项目。",
     "searching": "正在搜索项目",
-    "noProjectsDesc": "添加存放项目的文件夹，或将 .uproject 文件拖放到此处。",
+    "noProjectsDesc": "添加存放项目的文件夹，或将 .uproject、project.godot 或 Unity 项目文件夹拖放到此处。",
     "launching": "正在打开 {{name}}",
     "launchNamed": "启动 {{name}}",
     "busy": "此项目正在执行其他操作。",
@@ -81,7 +81,14 @@
     "moreTasks": "还有 {{count}} 项",
     "note": "笔记",
     "editNote": "编辑笔记",
-    "noNote": "写笔记"
+    "noNote": "写笔记",
+    "engineSummary": "{{families}} 个引擎系列 · 已安装 {{engines}} 个版本",
+    "engineOverview": "引擎概览",
+    "familySummary": "{{projects}} 个项目 · {{versions}} 个版本",
+    "capabilities": "快捷操作",
+    "addons": "插件",
+    "packages": "程序包",
+    "tasksDone": "{{done}} / {{total}} 项任务已完成"
   },
   "settings": {
     "title": "设置",
@@ -293,7 +300,13 @@
     "commitTitle": "提交到 Git",
     "commitMessage": "{{folder}} 中的所有更改将作为一次提交保存到当前分支。不会发送到服务器。",
     "commit": "提交",
-    "backupSuccess": "备份已完成：{{size}}"
+    "backupSuccess": "备份已完成：{{size}}",
+    "statsScenes": "场景",
+    "statsScripts": "脚本与着色器",
+    "packagesTitle": "Unity 程序包",
+    "packagesSearch": "搜索程序包",
+    "packagesEmpty": "Packages/manifest.json 中没有列出程序包。",
+    "cleanCacheEngine": "{{folders}} 缓存文件夹将被永久删除。{{engine}} 会在下次启动时重新创建它们。"
   },
   "config": {
     "title": "配置",
@@ -525,7 +538,7 @@
     "sourceCorrupt": "检测所需的文件已损坏。",
     "scanDirectory": "无法读取某个文件夹。",
     "scanFailed": "扫描意外停止。",
-    "notProject": "这不是可用的 Unreal 项目（.uproject）。",
+    "notProject": "这不是可识别的 Unreal、Unity 或 Godot 项目。",
     "unsafePath": "此路径不适合执行该操作，其中内容未被改动。",
     "alreadyExists": "已存在同名项目。",
     "invalidName": "无法使用此名称。",

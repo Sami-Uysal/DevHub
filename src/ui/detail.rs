@@ -7,16 +7,21 @@ use super::{
     projects::favorite_button,
     scroll,
     state::Item,
-    theme::{self, Weight},
+    theme::{self, Weight, font},
     widgets::{
-        Kind, action_row, button, check_row, chip, fact, icon_button, label, menu_item, picture,
-        separator,
+        Kind, action_row, button, check_row, chip, engine_badge, fact, focus_ring, icon_at,
+        icon_button, label, menu_item, picture, separator, text_at,
     },
 };
-use crate::{Code, i18n::I18n, launch};
+use crate::{
+    Code,
+    engines::{self, EngineFamily},
+    i18n::I18n,
+    launch,
+};
 use eframe::egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Popup, Rect, RichText,
-    Sense, Ui, Vec2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Popup, Rect,
+    RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use egui_phosphor::{fill, regular as icon};
 
@@ -28,6 +33,7 @@ pub enum Action {
     Board,
     History,
     Config,
+    Packages,
     Folder,
     Logs,
     Edit,
@@ -43,7 +49,7 @@ pub enum Action {
     Delete,
 }
 
-pub const MENU: [(Action, &str, &str, &str); 17] = [
+pub const MENU: [(Action, &str, &str, &str); 18] = [
     (Action::Launch, "launch", icon::PLAY, "contextMenu.launch"),
     (Action::Board, "kanban", icon::KANBAN, "contextMenu.kanban"),
     (
@@ -57,6 +63,12 @@ pub const MENU: [(Action, &str, &str, &str); 17] = [
         "editConfig",
         icon::SLIDERS_HORIZONTAL,
         "contextMenu.editConfig",
+    ),
+    (
+        Action::Packages,
+        "packages",
+        icon::PACKAGE,
+        "projects.packages",
     ),
     (
         Action::Folder,
@@ -123,18 +135,47 @@ pub const MENU: [(Action, &str, &str, &str); 17] = [
     ),
 ];
 
+pub fn action_allowed(action: Action, family: EngineFamily) -> bool {
+    let caps = engines::adapter(family).capabilities();
+    match action {
+        Action::Config => caps.config_editor || caps.plugins,
+        Action::Packages => family == EngineFamily::Unity,
+        Action::Switch => caps.switch_engine,
+        Action::Logs => caps.logs_folder,
+        Action::Clean => caps.clean_cache,
+        Action::Stats => caps.stats,
+        _ => true,
+    }
+}
+
+fn menu_meta(
+    action: Action,
+    family: EngineFamily,
+    icon: &'static str,
+    key: &'static str,
+) -> (&'static str, &'static str) {
+    if action == Action::Config && family == EngineFamily::Godot {
+        (icon::PUZZLE_PIECE, "projects.addons")
+    } else {
+        (icon, key)
+    }
+}
+
 pub fn menu(app: &mut App, ui: &mut Ui, item: &Item) {
     let text = app.text.clone();
+    let family = item.project.family;
     ui.set_width(250.0);
     ui.set_max_height(app.ctx.content_rect().height() - 32.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     scroll("menu").auto_shrink(true).show(ui, |ui| {
         for (action, id, icon, key) in MENU {
-            if app.settings.hidden_menu.iter().any(|hidden| hidden == id)
+            if !action_allowed(action, family)
+                || app.settings.hidden_menu.iter().any(|hidden| hidden == id)
                 || matches!(action, Action::Commit | Action::History) && !app.settings.git
             {
                 continue;
             }
+            let (icon, key) = menu_meta(action, family, icon, key);
             let color = if action == Action::Delete {
                 theme::DANGER_TEXT
             } else {
@@ -208,14 +249,53 @@ pub fn show(app: &mut App, ui: &mut Ui, item: &Item) {
     let text = app.text.clone();
     scroll("detail").show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let width = ui.available_width();
-        let (hero, _) = ui.allocate_exact_size(vec2(width, width * 0.54), Sense::hover());
-        let texture = app.thumbs.get(ui.ctx(), &item.project);
-        picture(ui, hero, texture.as_ref(), CornerRadius::ZERO);
+        let pad = if app.wide() { 12 } else { 0 };
+        let radius = if app.wide() {
+            CornerRadius::same(12)
+        } else {
+            CornerRadius::ZERO
+        };
         Frame::new()
-            .inner_margin(Margin::symmetric(24, 18))
+            .inner_margin(Margin::symmetric(pad, pad))
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                let (hero, _) = ui.allocate_exact_size(vec2(width, width * 0.52), Sense::hover());
+                let texture = app.thumbs.get(ui.ctx(), &item.project);
+                picture(ui, hero, texture.as_ref(), radius);
+                let badge = engine_label(app, item, &text);
+                if item.project.engine_version.is_some() {
+                    engine_badge(
+                        ui,
+                        hero.min + vec2(10.0, 10.0),
+                        item.project.family,
+                        &badge,
+                        true,
+                    );
+                } else {
+                    engine_badge(
+                        ui,
+                        hero.min + vec2(10.0, 10.0),
+                        item.project.family,
+                        item.project.family.badge(),
+                        true,
+                    );
+                }
+            });
+        Frame::new()
+            .inner_margin(Margin::symmetric(20, if app.wide() { 8 } else { 18 }))
             .show(ui, |ui| content(app, ui, item, &text));
     });
+}
+
+fn engine_label(app: &App, item: &Item, text: &I18n) -> String {
+    let badge = item.project.family.badge();
+    match &item.project.engine_version {
+        Some(version) => super::engines::engine_of(item, &app.engines)
+            .map_or(format!("{badge} {version}"), |engine| {
+                format!("{badge} {}", engine.version)
+            }),
+        None => text.t("projects.unknownEngineVersion").to_string(),
+    }
 }
 
 fn content(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
@@ -224,7 +304,7 @@ fn content(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
         ui.vertical(|ui| {
             ui.set_width(width - 36.0);
             let name = RichText::new(&item.project.name)
-                .font(theme::font(26.0, Weight::Bold))
+                .font(theme::font(24.0, Weight::Bold))
                 .color(theme::TEXT);
             ui.add(Label::new(name).truncate());
         });
@@ -238,7 +318,10 @@ fn content(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
         .on_hover_text(&folder);
     ui.add_space(14.0);
     launch_buttons(app, ui, item, text);
-    ui.add_space(12.0);
+    ui.add_space(16.0);
+    capability_grid(app, ui, item, text);
+    ui.add_space(10.0);
+    separator(ui, 6.0);
     facts(app, ui, item, text);
 
     let tags = app.data.tags.get(&item.key).cloned().unwrap_or_default();
@@ -252,18 +335,13 @@ fn content(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
         });
     }
     tasks(app, ui, item, text);
-    separator(ui, 14.0);
+    separator(ui, 12.0);
     note(app, ui, item, text);
-    separator(ui, 14.0);
+    separator(ui, 12.0);
 
-    for action in [
-        Action::History,
-        Action::Config,
-        Action::Folder,
-        Action::Backup,
-        Action::Clean,
-    ] {
-        if action == Action::History && !app.settings.git {
+    let family = item.project.family;
+    for action in [Action::History, Action::Folder, Action::Logs] {
+        if !action_allowed(action, family) || action == Action::History && !app.settings.git {
             continue;
         }
         if let Some((_, _, icon, key)) = MENU.iter().find(|entry| entry.0 == action)
@@ -279,17 +357,138 @@ fn content(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
         theme::TEXT_MID,
     );
     Popup::menu(&more).show(|ui| menu(app, ui, item));
+    ui.add_space(12.0);
+}
+
+fn capability_grid(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
+    let family = item.project.family;
+    label(
+        ui,
+        text.t("projects.capabilities"),
+        theme::SMALL,
+        Weight::Semibold,
+        theme::TEXT_MUTED,
+    );
+    ui.add_space(8.0);
+    let tiles: [(Action, &str, &str); 4] = match family {
+        EngineFamily::Unreal => [
+            (
+                Action::Config,
+                icon::SLIDERS_HORIZONTAL,
+                text.t("contextMenu.editConfig"),
+            ),
+            (
+                Action::Switch,
+                icon::SWAP,
+                text.t("contextMenu.switchEngine"),
+            ),
+            (Action::Clean, icon::BROOM, text.t("contextMenu.cleanCache")),
+            (
+                Action::Backup,
+                icon::ARCHIVE,
+                text.t("contextMenu.smartBackup"),
+            ),
+        ],
+        EngineFamily::Godot => [
+            (
+                Action::Config,
+                icon::PUZZLE_PIECE,
+                text.t("projects.addons"),
+            ),
+            (Action::Stats, icon::CHART_BAR, text.t("contextMenu.stats")),
+            (Action::Clean, icon::BROOM, text.t("contextMenu.cleanCache")),
+            (
+                Action::Backup,
+                icon::ARCHIVE,
+                text.t("contextMenu.smartBackup"),
+            ),
+        ],
+        EngineFamily::Unity => [
+            (Action::Packages, icon::PACKAGE, text.t("projects.packages")),
+            (Action::Stats, icon::CHART_BAR, text.t("contextMenu.stats")),
+            (Action::Clean, icon::BROOM, text.t("contextMenu.cleanCache")),
+            (
+                Action::Backup,
+                icon::ARCHIVE,
+                text.t("contextMenu.smartBackup"),
+            ),
+        ],
+    };
+    let gap = 10.0;
+    let total_w = ui.available_width();
+    let tile_w = ((total_w - gap) / 2.0).max(80.0);
+    let tile_h = 52.0;
+    for row in tiles.chunks(2) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &(action, icon, title) in row {
+                let (rect, response) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, title));
+                let fill = if response.hovered() {
+                    theme::CARD_HOVER
+                } else {
+                    theme::CARD
+                };
+                ui.painter().rect(
+                    rect,
+                    10,
+                    fill,
+                    Stroke::new(1.0, theme::LINE),
+                    StrokeKind::Inside,
+                );
+                icon_at(
+                    ui,
+                    pos2(rect.left() + 18.0, rect.center().y),
+                    icon,
+                    16.0,
+                    ui.visuals().hyperlink_color,
+                );
+                text_at(
+                    ui,
+                    pos2(rect.left() + 34.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    title,
+                    font(12.5, Weight::Medium),
+                    theme::TEXT,
+                    rect.width() - 42.0,
+                );
+                focus_ring(ui, &response, 10);
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    app.act(action, item);
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
 }
 
 fn launch_buttons(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
+    let profiles = engines::adapter(item.project.family)
+        .capabilities()
+        .launch_profiles;
+    if !profiles {
+        let size = vec2(ui.available_width(), 44.0);
+        if button(
+            ui,
+            Kind::Primary,
+            Some(fill::PLAY),
+            text.t("projects.launch"),
+            size,
+        )
+        .clicked()
+        {
+            app.launch(item, Vec::new());
+        }
+        return;
+    }
     ui.horizontal(|ui| {
-        let size = vec2(ui.available_width() - 52.0, 46.0);
+        let size = vec2(ui.available_width() - 52.0, 44.0);
         let name = text.t("projects.launch");
         if button(ui, Kind::Primary, Some(fill::PLAY), name, size).clicked() {
             app.launch(item, Vec::new());
         }
         let name = text.t("projects.launchOptions");
-        let size = vec2(44.0, 46.0);
+        let size = vec2(44.0, 44.0);
         let options = icon_button(ui, icon::CARET_DOWN, name, size, theme::RAISED);
         Popup::menu(&options)
             .align(eframe::egui::RectAlign::BOTTOM_END)
@@ -321,14 +520,7 @@ fn launch_buttons(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
 }
 
 fn facts(app: &App, ui: &mut Ui, item: &Item, text: &I18n) {
-    let project = &item.project;
-    let engine = match (&project.engine_version, &item.group) {
-        (Some(version), _) => super::engines::engine_of(item, &app.engines)
-            .map_or(format!("UE {version}"), |engine| {
-                format!("UE {}", engine.version)
-            }),
-        (None, _) => text.t("projects.unknownEngineVersion").to_string(),
-    };
+    let engine = engine_label(app, item, text);
     fact(
         ui,
         Some(icon::VECTOR_THREE),
@@ -409,12 +601,17 @@ fn tasks(app: &mut App, ui: &mut Ui, item: &Item, text: &I18n) {
                 app.act(Action::Board, item);
             }
             let shown = if finished.is_some() {
-                format!("{count} / {total}")
+                text.tf("projects.tasksDone", &[("done", &count), ("total", &total)])
             } else {
                 total.to_string()
             };
             if total > 0 {
-                label(ui, &shown, theme::SMALL, Weight::Regular, theme::TEXT_MUTED);
+                let color = if finished.is_some() && count > 0 {
+                    theme::SUCCESS
+                } else {
+                    theme::TEXT_MUTED
+                };
+                label(ui, &shown, theme::SMALL, Weight::Medium, color);
             }
         });
     });

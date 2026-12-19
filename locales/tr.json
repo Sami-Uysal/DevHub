@@ -13,8 +13,8 @@
   },
   "projects": {
     "title": "Projeler",
-    "addProject": "Proje dosyası ekle (.uproject)",
-    "dragDrop": "Eklemek için proje klasörünü veya .uproject dosyasını bırakın",
+    "addProject": "Proje ekle (.uproject, project.godot, Unity klasörü)",
+    "dragDrop": "Eklemek için proje klasörünü, .uproject veya project.godot dosyasını bırakın",
     "search": "Proje ara",
     "version": "Versiyon:",
     "open": "Aç",
@@ -60,7 +60,7 @@
     "noMatch": "Eşleşen proje yok",
     "noMatchDesc": "Arama ve filtrelere uyan proje yok.",
     "searching": "Projeler aranıyor",
-    "noProjectsDesc": "Projelerinizin bulunduğu klasörü ekleyin veya bir .uproject dosyasını buraya bırakın.",
+    "noProjectsDesc": "Projelerinizin bulunduğu klasörü ekleyin ya da bir .uproject, project.godot veya Unity proje klasörünü buraya bırakın.",
     "launching": "{{name}} açılıyor",
     "launchNamed": "{{name}} projesini başlat",
     "busy": "Bu proje için başka bir işlem sürüyor.",
@@ -81,7 +81,14 @@
     "moreTasks": "{{count}} görev daha",
     "note": "Not",
     "editNote": "Notu düzenle",
-    "noNote": "Not yazın"
+    "noNote": "Not yazın",
+    "engineSummary": "{{families}} motor ailesi · {{engines}} kurulu sürüm",
+    "engineOverview": "Motor özetleri",
+    "familySummary": "{{projects}} proje · {{versions}} sürüm",
+    "capabilities": "Hızlı işlemler",
+    "addons": "Eklentiler",
+    "packages": "Paketler",
+    "tasksDone": "{{done}} / {{total}} görev tamamlandı"
   },
   "settings": {
     "title": "Ayarlar",
@@ -293,7 +300,13 @@
     "commitTitle": "Git ile yedekle",
     "commitMessage": "{{folder}} içindeki bütün değişiklikler geçerli dala tek commit olarak kaydedilir. Sunucuya bir şey gönderilmez.",
     "commit": "Commit oluştur",
-    "backupSuccess": "Yedek hazır: {{size}}"
+    "backupSuccess": "Yedek hazır: {{size}}",
+    "statsScenes": "Sahneler",
+    "statsScripts": "Script ve shader",
+    "packagesTitle": "Unity paketleri",
+    "packagesSearch": "Paketlerde ara",
+    "packagesEmpty": "Packages/manifest.json içinde kayıtlı paket yok.",
+    "cleanCacheEngine": "{{folders}} önbellek klasörleri kalıcı olarak silinir. {{engine}} bir sonraki açılışta bunları yeniden oluşturur."
   },
   "config": {
     "title": "Yapılandırma",
@@ -525,7 +538,7 @@
     "sourceCorrupt": "Algılama için gereken bir dosya bozuk.",
     "scanDirectory": "Bir klasör okunamadı.",
     "scanFailed": "Tarama beklenmedik şekilde durdu.",
-    "notProject": "Bu, kullanılabilir bir Unreal projesi (.uproject) değil.",
+    "notProject": "Bu, tanınan bir Unreal, Unity veya Godot projesi değil.",
     "unsafePath": "Bu yol işlem için güvenli değil. Orada hiçbir şey değiştirilmedi.",
     "alreadyExists": "Bu adda bir öğe zaten var.",
     "invalidName": "Bu ad kullanılamaz.",

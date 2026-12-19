@@ -1,3 +1,4 @@
+use crate::engines::EngineFamily;
 use eframe::egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak,
     Margin, Shadow, Stroke, Theme, Vec2, Visuals,
@@ -202,4 +203,31 @@ pub fn tag_color(tag: &str) -> Color32 {
     let base = lightness - chroma / 2.0;
     let channel = |value: f32| ((value + base) * 255.0).round() as u8;
     Color32::from_rgb(channel(r), channel(g), channel(b))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FamilyStyle {
+    pub fill: Color32,
+    pub stroke: Color32,
+    pub text: Color32,
+}
+
+pub const fn family_style(family: EngineFamily) -> FamilyStyle {
+    match family {
+        EngineFamily::Unreal => FamilyStyle {
+            fill: Color32::from_rgb(30, 41, 59),
+            stroke: Color32::from_rgb(71, 85, 105),
+            text: Color32::from_rgb(241, 245, 249),
+        },
+        EngineFamily::Unity => FamilyStyle {
+            fill: Color32::from_rgb(13, 41, 42),
+            stroke: Color32::from_rgb(17, 94, 89),
+            text: Color32::from_rgb(45, 212, 191),
+        },
+        EngineFamily::Godot => FamilyStyle {
+            fill: Color32::from_rgb(12, 37, 61),
+            stroke: Color32::from_rgb(30, 78, 121),
+            text: Color32::from_rgb(56, 189, 248),
+        },
+    }
 }

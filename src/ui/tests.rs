@@ -1839,3 +1839,323 @@ fn checking_a_task_moves_the_card() {
     assert!(board.lists[0].cards.is_empty());
     assert_eq!(board.lists[1].cards[0].title, "Fix the door");
 }
+
+#[test]
+fn family_tabs_and_swimlanes_filter_multi_engine_projects() {
+    let folder = tempfile::tempdir().unwrap();
+    let work = folder.path().join("work");
+
+    let unreal = work.join("UnrealAlpha");
+    fs::create_dir_all(&unreal).unwrap();
+    fs::write(
+        unreal.join("UnrealAlpha.uproject"),
+        r#"{"FileVersion": 3, "EngineAssociation": "5.7"}"#,
+    )
+    .unwrap();
+
+    let godot = work.join("GodotRunner");
+    fs::create_dir_all(godot.join("addons/sample")).unwrap();
+    fs::write(
+        godot.join("project.godot"),
+        "[application]\nconfig/name=\"GodotRunner\"\nconfig/features=PackedStringArray(\"4.3\")\n",
+    )
+    .unwrap();
+    fs::write(
+        godot.join("addons/sample/plugin.cfg"),
+        "[plugin]\nname=\"Sample\"\ndescription=\"Test addon\"\nauthor=\"Dev\"\nversion=\"1.0\"\nscript=\"plugin.gd\"\n",
+    )
+    .unwrap();
+
+    let unity = work.join("UnityArena");
+    fs::create_dir_all(unity.join("ProjectSettings")).unwrap();
+    fs::create_dir_all(unity.join("Packages")).unwrap();
+    fs::write(
+        unity.join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 6000.0.23f1\n",
+    )
+    .unwrap();
+    fs::write(
+        unity.join("Packages/manifest.json"),
+        r#"{"dependencies": {"com.unity.render-pipelines.universal": "17.0.3"}}"#,
+    )
+    .unwrap();
+
+    let store = Store::new(folder.path().join("data"));
+    store.add_folder(Folders::Projects, &work).unwrap();
+    let mut prelude = Prelude::load(&store);
+    prelude.settings = Settings {
+        language: Some("en".into()),
+        ..Settings::default()
+    };
+    let environment = Environment {
+        locations: Locations::default,
+        scan: true,
+        custom_frame: true,
+    };
+    let builder = Harness::builder().with_size([1440.0, 860.0]);
+    let mut test = open(builder, store, prelude, environment);
+    wait(&mut test, "multi-engine scan", |app| {
+        !app.scanning && app.projects.len() == 3 && app.tasks.is_empty()
+    });
+
+    test.get_by_role_and_label(Kind::Tab, "All (3)");
+    test.get_by_role_and_label(Kind::Tab, "Godot (1)").click();
+    test.run_steps(3);
+    let card_label = |test: &Test, name: &str| {
+        let prefix = format!("{name}, ");
+        test.query_all_by_role(Kind::Button).find_map(|node| {
+            let label = node.accesskit_node().label()?;
+            label.starts_with(&prefix).then(|| label.to_owned())
+        })
+    };
+    assert!(card_label(&test, "GodotRunner").is_some());
+    assert!(card_label(&test, "UnrealAlpha").is_none());
+    assert!(card_label(&test, "UnityArena").is_none());
+    let godot_label = card_label(&test, "GodotRunner").unwrap();
+    test.get_by_role_and_label(Kind::Button, &godot_label)
+        .click();
+    test.run_steps(3);
+    test.get_by_role_and_label(Kind::Button, "Addons");
+    assert!(
+        test.query_by_role_and_label(Kind::Button, "Switch engine")
+            .is_none()
+    );
+
+    test.get_by_role_and_label(Kind::Tab, "Unity (1)").click();
+    test.run_steps(3);
+    let unity_label = card_label(&test, "UnityArena").unwrap();
+    test.get_by_role_and_label(Kind::Button, &unity_label)
+        .click();
+    test.run_steps(3);
+    test.get_by_role_and_label(Kind::Button, "Packages").click();
+    wait(&mut test, "unity packages", |app| {
+        app.dialog.is_some() && app.tasks.is_empty()
+    });
+    test.get_by_label_contains("com.unity.render-pipelines.universal");
+}
+
+fn demo_data_multi_engine(language: &str) -> Prelude {
+    use crate::EngineFamily;
+
+    let mut data = Data::default();
+    let specs: [(&str, EngineFamily, &str, &str, &[&str]); 7] = [
+        (
+            "City Bus",
+            EngineFamily::Unreal,
+            "5.7",
+            r"D:\Projeler\CityBus\CityBus.uproject",
+            &["Sim", "Active"],
+        ),
+        (
+            "Night Drive",
+            EngineFamily::Unreal,
+            "5.6",
+            r"D:\Projeler\NightDrive\NightDrive.uproject",
+            &["Racing"],
+        ),
+        (
+            "Harbor Echo",
+            EngineFamily::Unreal,
+            "5.7",
+            r"D:\Projeler\HarborEcho\HarborEcho.uproject",
+            &[],
+        ),
+        (
+            "Neon Arena",
+            EngineFamily::Unity,
+            "6000.0.23f1",
+            r"D:\Projeler\Unity\NeonArena",
+            &["URP", "Multiplayer"],
+        ),
+        (
+            "Paper Tactics",
+            EngineFamily::Unity,
+            "2022.3.42f1",
+            r"D:\Projeler\Unity\PaperTactics",
+            &["2D"],
+        ),
+        (
+            "Sky Runner",
+            EngineFamily::Godot,
+            "4.3",
+            r"D:\Projeler\Godot\SkyRunner\project.godot",
+            &["GDScript"],
+        ),
+        (
+            "Pixel Cavern",
+            EngineFamily::Godot,
+            "3.6",
+            r"D:\Projeler\Godot\PixelCavern\project.godot",
+            &["Retro"],
+        ),
+    ];
+
+    let mut projects = Vec::new();
+    for (index, (name, family, version, path, tags)) in specs.iter().enumerate() {
+        let project = Project {
+            path: PathBuf::from(path),
+            name: (*name).into(),
+            version: (*version).into(),
+            engine_version: Some((*version).into()),
+            last_modified: now() - 3_600_000.0 * (0.4 + 18.0 * index as f64),
+            thumbnail: Some(scene(index as u32 + 2)),
+            launch_profiles: vec![LaunchProfile {
+                id: "1".into(),
+                name: "Windowed".into(),
+                args: if *family == EngineFamily::Godot {
+                    "--verbose".into()
+                } else {
+                    "-windowed".into()
+                },
+                ..LaunchProfile::default()
+            }],
+            family: *family,
+        };
+        let item = Item::new(project.clone());
+        let size = (2 + index as u64 * 5 % 28) * 1_120_000_000;
+        data.sizes
+            .insert(item.key.clone(), (size, project.last_modified));
+        if !tags.is_empty() {
+            data.tags.insert(
+                item.key.clone(),
+                tags.iter().map(|tag| (*tag).to_string()).collect(),
+            );
+        }
+        if index == 0 || index == 3 || index == 5 {
+            data.favorites.insert(item.key.clone());
+        }
+        if index == 0 || index == 5 {
+            let list = |id: &str, title: &str, cards: &[&str]| KanbanList {
+                id: id.into(),
+                title: title.into(),
+                cards: cards
+                    .iter()
+                    .map(|c| KanbanCard {
+                        id: (*c).into(),
+                        title: (*c).into(),
+                        ..KanbanCard::default()
+                    })
+                    .collect(),
+                ..KanbanList::default()
+            };
+            let lists = vec![
+                list("a", "To Do", &["Polish HUD", "Shader warmup"]),
+                list("b", "In Progress", &["Input remap"]),
+                list("d", "Done", &["Core loop", "Audio bus"]),
+            ];
+            data.boards.insert(
+                item.key.clone(),
+                KanbanBoard {
+                    lists,
+                    ..KanbanBoard::default()
+                },
+            );
+            data.notes.insert(
+                item.key.clone(),
+                "Check build pipeline before milestone review.".into(),
+            );
+        }
+        projects.push(project);
+    }
+
+    let make_engine = |folder: &str, version: &str, family: EngineFamily, source| Engine {
+        path: folder.into(),
+        version: Version::parse(version).unwrap(),
+        kind: EngineKind::Installed,
+        editor: Some(PathBuf::from(folder)),
+        sources: vec![source],
+        incomplete: false,
+        needs_repair: false,
+        family,
+    };
+    let engines = vec![
+        make_engine(
+            r"D:\Epic\UE_5.7",
+            "5.7.4",
+            EngineFamily::Unreal,
+            Source::LauncherV2,
+        ),
+        make_engine(
+            r"D:\Epic\UE_5.6",
+            "5.6.1",
+            EngineFamily::Unreal,
+            Source::LauncherV2,
+        ),
+        make_engine(
+            r"C:\Program Files\Unity\Hub\Editor\6000.0.23f1",
+            "6000.0.23",
+            EngineFamily::Unity,
+            Source::UnityHub,
+        ),
+        make_engine(
+            r"C:\Program Files\Unity\Hub\Editor\2022.3.42f1",
+            "2022.3.42",
+            EngineFamily::Unity,
+            Source::UnityHub,
+        ),
+        make_engine(
+            r"D:\Tools\Godot_v4.3.exe",
+            "4.3.0",
+            EngineFamily::Godot,
+            Source::SystemPaths,
+        ),
+        make_engine(
+            r"D:\Tools\Godot_v3.6.exe",
+            "3.6.0",
+            EngineFamily::Godot,
+            Source::SystemPaths,
+        ),
+    ];
+    let sizes = [58u64, 54, 18, 14, 1, 1];
+    let engine_sizes = engines
+        .iter()
+        .zip(sizes)
+        .map(|(engine, size)| (size_key(engine), size << 30))
+        .collect();
+    data.config.project_paths = vec![r"D:\Projeler".into()];
+    data.config.engine_paths = vec![r"D:\Epic".into(), r"D:\Tools".into()];
+    Prelude {
+        settings: Settings {
+            language: Some(language.into()),
+            ..Settings::default()
+        },
+        cache: ScanCache {
+            scanned_at: now() - 60_000.0,
+            projects,
+            engines,
+            engine_sizes,
+        },
+        data,
+    }
+}
+
+#[test]
+#[ignore = "writes PNG files"]
+fn render_screens_multi_engine() {
+    let folder = screens_folder();
+
+    let mut wide_tr = demo_with(wgpu(WIDE_WINDOW, 1.0), demo_data_multi_engine("tr"));
+    draw(&mut wide_tr, &folder, "faz3-live-wide-tr");
+
+    wide_tr.state_mut().view.family = Some(crate::EngineFamily::Godot);
+    let godot_key = wide_tr
+        .state()
+        .projects
+        .iter()
+        .find(|p| p.project.family == crate::EngineFamily::Godot)
+        .unwrap()
+        .key
+        .clone();
+    wide_tr.state_mut().view.selected = Some(godot_key);
+    draw(&mut wide_tr, &folder, "faz3-live-godot-tr");
+
+    let item = wide_tr.state().projects[0].clone();
+    wide_tr.state_mut().open_page(Screen::Engines, &item);
+    draw(&mut wide_tr, &folder, "faz3-live-engines-tr");
+
+    let mut wide_en = demo_with(wgpu(WIDE_WINDOW, 1.0), demo_data_multi_engine("en"));
+    draw(&mut wide_en, &folder, "faz3-live-wide-en");
+
+    let mut narrow_tr = demo_with(wgpu(SMALL_WINDOW, 1.0), demo_data_multi_engine("tr"));
+    draw(&mut narrow_tr, &folder, "faz3-live-narrow-tr");
+}

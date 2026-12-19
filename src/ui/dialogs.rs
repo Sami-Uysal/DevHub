@@ -15,8 +15,12 @@ use super::{
     },
 };
 use crate::{
-    Error, backup,
+    Error, ProjectDir, backup,
     detect::Thumbnail,
+    engines::{
+        self,
+        unity::{UnityPackage, UnityPackageSource},
+    },
     git,
     i18n::I18n,
     library::thumbnail_data,
@@ -113,6 +117,10 @@ pub enum Body {
     Clone(String),
     Engine(Option<PathBuf>),
     Stats(Option<Result<Stats, Error>>),
+    Packages {
+        query: String,
+        items: Option<Result<Vec<UnityPackage>, Error>>,
+    },
     Commit,
     Section(String),
     Property {
@@ -189,11 +197,44 @@ impl Dialog {
                 Body::Note { text, before }
             }
             Action::Clone => {
-                let name = project.path.file_stem().unwrap_or_default();
-                let name = name.to_string_lossy();
+                let name = if project.family.is_unreal() {
+                    project
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    let folder = item.folder();
+                    std::path::Path::new(&folder)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                };
                 Body::Clone(app.text.tf("dialogs.cloneName", &[("name", &name)]))
             }
             Action::Switch => Body::Engine(None),
+            Action::Packages => {
+                let path = project.path.clone();
+                let key = item.key.clone();
+                app.start("packages", None, move |_| {
+                    let result =
+                        ProjectDir::open(&path).and_then(|dir| engines::unity::packages(&dir));
+                    done(move |app| {
+                        if let Some(dialog) = &mut app.dialog
+                            && dialog.item.as_ref().is_some_and(|item| item.key == key)
+                            && let Body::Packages { items, .. } = &mut dialog.body
+                        {
+                            *items = Some(result);
+                        }
+                    })
+                });
+                Body::Packages {
+                    query: String::new(),
+                    items: None,
+                }
+            }
             Action::Stats => {
                 let path = project.path.clone();
                 let key = item.key.clone();
@@ -246,6 +287,7 @@ impl Dialog {
             Body::Clone(_) => "dialogs.cloneProjectTitle",
             Body::Engine(_) => "dialogs.switchEngineTitle",
             Body::Stats(_) => "dialogs.statsTitle",
+            Body::Packages { .. } => "dialogs.packagesTitle",
             Body::Commit => "dialogs.commitTitle",
             Body::Section(_) => "config.addNewSection",
             Body::Property { .. } => "config.addProperty",
@@ -265,7 +307,7 @@ pub fn show(app: &mut App) {
     let text = app.text.clone();
     let window = app.ctx.content_rect().size();
     let width = match dialog.body {
-        Body::Edit { .. } | Body::Note { .. } | Body::Card { .. } => 560.0,
+        Body::Edit { .. } | Body::Note { .. } | Body::Card { .. } | Body::Packages { .. } => 560.0,
         _ => 460.0,
     };
     let frame = Frame::new()
@@ -450,10 +492,12 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog, text: &I18n) -> Outcome
             buttons(ui, text, "config.save", Kind::Primary, true, false)
         }
         Body::Clone(value) => {
-            let parent = item.project.path.parent().and_then(|dir| dir.parent());
-            let parent = parent.map(|dir| dir.display().to_string());
-            let values: &[(&str, &dyn Display)] =
-                &[("name", name), ("folder", &parent.unwrap_or_default())];
+            let folder_path = std::path::PathBuf::from(&folder);
+            let parent = folder_path
+                .parent()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default();
+            let values: &[(&str, &dyn Display)] = &[("name", name), ("folder", &parent)];
             plain(ui, &text.tf("dialogs.cloneDesc", values));
             let message = text.t("dialogs.cloneProjectMessage");
             let width = ui.available_width();
@@ -522,14 +566,140 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog, text: &I18n) -> Outcome
                 }
                 Some(Ok(stats)) => {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (key, value) in [
-                        ("dialogs.statsBlueprints", stats.blueprints),
-                        ("dialogs.statsAssets", stats.assets - stats.blueprints),
-                        ("dialogs.statsMaps", stats.maps),
-                        ("dialogs.statsCpp", stats.cpp),
-                        ("dialogs.statsHeaders", stats.headers),
-                    ] {
-                        fact(ui, None, text.t(key), &value.to_string());
+                    if item.project.family.is_unreal() {
+                        for (key, value) in [
+                            ("dialogs.statsBlueprints", stats.blueprints),
+                            ("dialogs.statsAssets", stats.assets - stats.blueprints),
+                            ("dialogs.statsMaps", stats.maps),
+                            ("dialogs.statsCpp", stats.cpp),
+                            ("dialogs.statsHeaders", stats.headers),
+                        ] {
+                            fact(ui, None, text.t(key), &value.to_string());
+                        }
+                    } else {
+                        for (key, value) in [
+                            ("dialogs.statsScenes", stats.scenes),
+                            ("dialogs.statsScripts", stats.scripts),
+                            ("dialogs.statsAssets", stats.assets),
+                        ] {
+                            fact(ui, None, text.t(key), &value.to_string());
+                        }
+                        if stats.cpp > 0 {
+                            fact(ui, None, text.t("dialogs.statsCpp"), &stats.cpp.to_string());
+                        }
+                        if stats.headers > 0 {
+                            fact(
+                                ui,
+                                None,
+                                text.t("dialogs.statsHeaders"),
+                                &stats.headers.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            closing(ui, text)
+        }
+        Body::Packages { query, items } => {
+            label(ui, name, theme::BODY, Weight::Regular, theme::TEXT_MUTED);
+            let width = ui.available_width();
+            let hint = text.t("dialogs.packagesSearch");
+            let field = input(ui, query, hint, width);
+            if fresh {
+                field.request_focus();
+            }
+            match items {
+                None => {
+                    let message = text.t("common.loading");
+                    label(ui, message, theme::BODY, Weight::Regular, theme::TEXT_MID);
+                }
+                Some(Err(error)) => {
+                    let message = text.t(&error.code.key()).to_string();
+                    label(
+                        ui,
+                        &message,
+                        theme::BODY,
+                        Weight::Regular,
+                        theme::DANGER_TEXT,
+                    );
+                }
+                Some(Ok(list)) => {
+                    let wanted = format::searchable(query.trim());
+                    let shown: Vec<&UnityPackage> = list
+                        .iter()
+                        .filter(|pkg| {
+                            wanted.is_empty()
+                                || format::searchable(&pkg.display_name).contains(&wanted)
+                                || format::searchable(&pkg.name).contains(&wanted)
+                        })
+                        .collect();
+                    if shown.is_empty() {
+                        label(
+                            ui,
+                            text.t("dialogs.packagesEmpty"),
+                            theme::BODY,
+                            Weight::Regular,
+                            theme::TEXT_MUTED,
+                        );
+                    } else {
+                        let height = (app.ctx.content_rect().height() * 0.45).clamp(180.0, 360.0);
+                        scroll("unity-packages")
+                            .max_height(height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                for pkg in shown {
+                                    let (source_label, dot_color) = match pkg.source {
+                                        UnityPackageSource::Registry => {
+                                            ("Registry", Color32::from_rgb(56, 189, 248))
+                                        }
+                                        UnityPackageSource::Embedded => {
+                                            ("Embedded", Color32::from_rgb(45, 212, 191))
+                                        }
+                                        UnityPackageSource::Git => {
+                                            ("Git", Color32::from_rgb(251, 146, 60))
+                                        }
+                                        UnityPackageSource::File => {
+                                            ("File", Color32::from_rgb(52, 211, 153))
+                                        }
+                                        UnityPackageSource::BuiltIn => {
+                                            ("Built-in", theme::TEXT_MUTED)
+                                        }
+                                    };
+                                    Frame::new()
+                                        .fill(theme::BG)
+                                        .stroke(Stroke::new(1.0, theme::LINE))
+                                        .corner_radius(8)
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(
+                                                        (ui.available_width() - 120.0).max(80.0),
+                                                    );
+                                                    let title = RichText::new(&pkg.display_name)
+                                                        .font(theme::font(
+                                                            theme::BODY,
+                                                            Weight::Semibold,
+                                                        ))
+                                                        .color(theme::TEXT);
+                                                    ui.add(Label::new(title).truncate());
+                                                    let ver = RichText::new(&pkg.version)
+                                                        .size(theme::SMALL)
+                                                        .color(theme::TEXT_MUTED);
+                                                    ui.add(Label::new(ver).truncate());
+                                                });
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        chip(ui, dot_color, source_label, None);
+                                                    },
+                                                );
+                                            });
+                                        });
+                                }
+                            });
                     }
                 }
             }
@@ -566,7 +736,20 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog, text: &I18n) -> Outcome
         Body::Clean => {
             let values: &[(&str, &dyn Display)] = &[("folder", &folder)];
             plain(ui, &text.tf("dialogs.cleanCacheIn", values));
-            plain(ui, text.t("dialogs.cleanCacheMessage"));
+            if item.project.family.is_unreal() {
+                plain(ui, text.t("dialogs.cleanCacheMessage"));
+            } else {
+                let adapter = engines::adapter(item.project.family);
+                let folders = adapter.cache_folders().join(", ");
+                let engine = item.project.family.label();
+                plain(
+                    ui,
+                    &text.tf(
+                        "dialogs.cleanCacheEngine",
+                        &[("folders", &folders), ("engine", &engine)],
+                    ),
+                );
+            }
             buttons(ui, text, "dialogs.clean", Kind::Primary, true, true)
         }
         Body::Remove => {
@@ -989,7 +1172,12 @@ fn confirm(app: &mut App, dialog: Dialog) {
                 })
             });
         }
-        Body::Ask(_) | Body::Install(_) | Body::Engine(None) | Body::Tags(_) | Body::Stats(_) => {}
+        Body::Ask(_)
+        | Body::Install(_)
+        | Body::Engine(None)
+        | Body::Tags(_)
+        | Body::Stats(_)
+        | Body::Packages { .. } => {}
     }
 }
 

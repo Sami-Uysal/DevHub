@@ -759,8 +759,22 @@ impl App {
     }
 
     fn side(&mut self, ui: &mut Ui, content: impl FnOnce(&mut Self, &mut Ui)) {
-        let frame = Frame::new().fill(theme::PANEL);
         if self.wide() {
+            let floating = self.screen == Screen::Projects;
+            let frame = if floating {
+                Frame::new().fill(theme::BG).inner_margin(Margin {
+                    left: 4,
+                    right: 16,
+                    top: if self.environment.custom_frame {
+                        44
+                    } else {
+                        14
+                    },
+                    bottom: 14,
+                })
+            } else {
+                Frame::new().fill(theme::PANEL)
+            };
             Panel::right("detail")
                 .exact_size(theme::DETAIL_WIDTH)
                 .resizable(false)
@@ -768,9 +782,25 @@ impl App {
                 .frame(frame)
                 .show(ui, |ui| {
                     let rect = ui.max_rect();
-                    ui.painter()
-                        .vline(rect.left(), rect.y_range(), Stroke::new(1.0, theme::LINE));
-                    content(self, ui);
+                    if floating {
+                        ui.painter().rect(
+                            rect,
+                            16,
+                            theme::PANEL,
+                            Stroke::new(1.0, theme::LINE),
+                            StrokeKind::Inside,
+                        );
+                        let mut inner = ui.new_child(UiBuilder::new().max_rect(rect));
+                        inner.set_clip_rect(rect.shrink(1.0));
+                        content(self, &mut inner);
+                    } else {
+                        ui.painter().vline(
+                            rect.left(),
+                            rect.y_range(),
+                            Stroke::new(1.0, theme::LINE),
+                        );
+                        content(self, ui);
+                    }
                 });
             return;
         }

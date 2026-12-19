@@ -13,8 +13,8 @@
   },
   "projects": {
     "title": "Projects",
-    "addProject": "Add project file (.uproject)",
-    "dragDrop": "Drop a project folder or .uproject file to add it",
+    "addProject": "Add project (.uproject, project.godot, Unity folder)",
+    "dragDrop": "Drop a project folder, .uproject, or project.godot file to add it",
     "search": "Search projects",
     "version": "Version:",
     "open": "Open",
@@ -60,7 +60,7 @@
     "noMatch": "No matching projects",
     "noMatchDesc": "No project matches the search and filters.",
     "searching": "Searching for projects",
-    "noProjectsDesc": "Add the folder that holds your projects, or drop a .uproject file here.",
+    "noProjectsDesc": "Add the folder that holds your projects, or drop a .uproject, project.godot, or Unity project folder here.",
     "launching": "Opening {{name}}",
     "launchNamed": "Launch {{name}}",
     "busy": "Another operation is running for this project.",
@@ -81,7 +81,14 @@
     "moreTasks": "{{count}} more",
     "note": "Note",
     "editNote": "Edit note",
-    "noNote": "Write a note"
+    "noNote": "Write a note",
+    "engineSummary": "{{families}} engine families · {{engines}} installed",
+    "engineOverview": "Engine overview",
+    "familySummary": "{{projects}} projects · {{versions}} versions",
+    "capabilities": "Quick actions",
+    "addons": "Addons",
+    "packages": "Packages",
+    "tasksDone": "{{done}} / {{total}} tasks completed"
   },
   "settings": {
     "title": "Settings",
@@ -293,7 +300,13 @@
     "commitTitle": "Commit with Git",
     "commitMessage": "All changes in {{folder}} are saved as one commit on the current branch. Nothing is sent to a server.",
     "commit": "Commit",
-    "backupSuccess": "The backup is ready: {{size}}"
+    "backupSuccess": "The backup is ready: {{size}}",
+    "statsScenes": "Scenes",
+    "statsScripts": "Scripts & shaders",
+    "packagesTitle": "Unity packages",
+    "packagesSearch": "Search packages",
+    "packagesEmpty": "No packages listed in Packages/manifest.json.",
+    "cleanCacheEngine": "The {{folders}} cache folders are deleted permanently. {{engine}} recreates them on the next launch."
   },
   "config": {
     "title": "Configuration",
@@ -525,7 +538,7 @@
     "sourceCorrupt": "A file needed for detection is damaged.",
     "scanDirectory": "A folder could not be read.",
     "scanFailed": "The scan stopped unexpectedly.",
-    "notProject": "This is not a usable Unreal project (.uproject).",
+    "notProject": "This is not a recognized Unreal, Unity, or Godot project.",
     "unsafePath": "This path is not safe for the operation. Nothing was changed there.",
     "alreadyExists": "An item with this name already exists.",
     "invalidName": "This name cannot be used.",

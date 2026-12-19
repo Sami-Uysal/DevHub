@@ -360,6 +360,22 @@ impl App {
     }
 
     fn load_config(&mut self, item: &Item) {
+        let has_config = crate::engines::adapter(item.project.family)
+            .capabilities()
+            .config_editor;
+        if !has_config {
+            if self.config.files.is_none() {
+                self.config.files = Some(Ok(Vec::new()));
+                self.config.shown = None;
+            }
+            if self.config.plugins.is_none() {
+                self.config_job(PLUGINS, item, move |path, reporter| {
+                    let entries = load_entries(path, None, reporter);
+                    Box::new(move |app| app.config.plugins = Some(entries))
+                });
+            }
+            return;
+        }
         if self.config.files.is_none() {
             return self.config_job("config", item, |path, _| {
                 let files = ProjectDir::open(path).and_then(|dir| ConfigFile::list(&dir));
@@ -507,11 +523,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         bar(app, ui, unsaved, saving, &text);
     }
     page(app.page_margin(), ui, |ui| {
+        let has_config = crate::engines::adapter(item.project.family)
+            .capabilities()
+            .config_editor;
+        let heading = if has_config {
+            text.t("config.title")
+        } else {
+            text.t("projects.addons")
+        };
         let names = [text.t("config.structured"), text.t("config.rawText")];
-        let file = app.config.doc().is_some();
+        let file = has_config && app.config.doc().is_some();
         let on = usize::from(app.config.raw.is_some());
         let mut chosen = None;
-        let back = project_header(ui, &text, &item, text.t("config.title"), |ui| {
+        let back = project_header(ui, &text, &item, heading, |ui| {
             if file {
                 chosen = segments(ui, &names, on);
             }
@@ -530,7 +554,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     app.config = View::default();
                 }
             }
-            Some(Ok(files)) => content(app, ui, &item, &files, &text),
+            Some(Ok(files)) => {
+                if has_config {
+                    content(app, ui, &item, &files, &text);
+                } else {
+                    let bottom = if app.config.unsaved() > 0 { 12.0 } else { 24.0 };
+                    let size = vec2(ui.available_width(), ui.available_height() - bottom);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect));
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    plugins(app, ui, &text);
+                }
+            }
         });
     });
 }
