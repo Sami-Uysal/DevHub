@@ -7,12 +7,13 @@ use super::{
     scroll,
     theme::{self, Weight, font},
     widgets::{
-        Kind as Style, Search, action_row, button, card_frame, choice, empty, fact, icon_button,
-        input, label, menu_item, noted, picture, secret_input, segments, separator, text_at,
+        Kind as Style, Search, action_row, button, card_frame, choice, empty, engine_icon_at, fact,
+        focus_ring, icon_button, input, label, menu_item, noted, picture, secret_input, segments,
+        separator, text_at,
     },
 };
 use crate::{
-    Code, Error,
+    Code, EngineFamily, Error,
     detect::{Locations, compare_versions},
     epic::{
         Account, Asset, Endpoints, Epic, InstallPlan, InstallTarget, Installed, Kind, Library,
@@ -21,12 +22,17 @@ use crate::{
     },
     i18n::I18n,
     jobs::{Control, Job, Progress},
-    launch, paths,
+    launch,
+    market::{
+        godot::{self, GodotAsset, GodotLibrary, GodotQuery, GodotSearch, GodotSort},
+        unity::{self, UnityPackageMeta, UnityVaultPackage},
+    },
+    paths,
 };
 use eframe::egui::{
     Align, Align2, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, OpenUrl, Popup,
-    ProgressBar, Rect, RichText, Role, Sense, Stroke, TextEdit, TextureHandle, Ui, UiBuilder, Vec2,
-    WidgetInfo, pos2, vec2,
+    ProgressBar, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, TextureHandle, Ui,
+    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use std::{
@@ -44,6 +50,10 @@ const LIBRARY: &str = "store-library";
 const LISTING: &str = "store-listing";
 const VAULT: &str = "store-vault";
 const CODE: &str = "store-code";
+const GODOT_SEARCH: &str = "store-godot-search";
+const GODOT_DETAIL: &str = "store-godot-detail";
+const UNITY_VAULT: &str = "store-unity-vault";
+const UNITY_META: &str = "store-unity-meta";
 const FILES: usize = 6;
 const KINDS: [(Kind, &str); 4] = [
     (Kind::AssetPack, "marketplace.kindAssetPack"),
@@ -239,19 +249,78 @@ struct Download {
     job: Option<Job<VaultItem>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum UnitySort {
+    #[default]
+    Name,
+    NameDown,
+    Size,
+    Date,
+}
+
+const UNITY_ORDERS: [(UnitySort, &str); 4] = [
+    (UnitySort::Name, "marketplace.sortAZ"),
+    (UnitySort::NameDown, "marketplace.sortZA"),
+    (UnitySort::Size, "marketplace.unitySortSize"),
+    (UnitySort::Date, "marketplace.unitySortDate"),
+];
+
+const GODOT_ORDERS: [(GodotSort, &str); 3] = [
+    (GodotSort::Updated, "marketplace.godotSortUpdated"),
+    (GodotSort::Name, "marketplace.sortAZ"),
+    (GodotSort::License, "marketplace.godotSortLicense"),
+];
+
+const GODOT_VERSIONS: [&str; 6] = ["4.4", "4.3", "4.2", "4.1", "4.0", "3.5"];
+
+#[derive(Default)]
+struct GodotView {
+    focus: bool,
+    query: String,
+    submitted: String,
+    version: Option<String>,
+    sort: GodotSort,
+    search: Option<GodotSearch>,
+    details: HashMap<String, Result<GodotAsset, Error>>,
+    selected: Option<String>,
+    error: Option<Error>,
+    loaded: bool,
+}
+
+#[derive(Default)]
+struct UnityView {
+    focus: bool,
+    search: String,
+    sort: UnitySort,
+    folder: Option<PathBuf>,
+    packages: Option<Vec<UnityVaultPackage>>,
+    meta: HashMap<String, Result<UnityPackageMeta, Error>>,
+    selected: Option<String>,
+    error: Option<Error>,
+    loaded: bool,
+}
+
 #[derive(Default)]
 pub struct Market {
     pub epic: Option<Arc<Epic>>,
+    godot: Option<Arc<GodotLibrary>>,
+    store: EngineFamily,
     account: Option<Account>,
     ready: bool,
     forgets: bool,
     downloads: Vec<Download>,
     view: View,
+    godot_view: GodotView,
+    unity_view: UnityView,
 }
 
 impl Market {
     pub fn focus_search(&mut self) {
-        self.view.focus = true;
+        match self.store {
+            EngineFamily::Unreal => self.view.focus = true,
+            EngineFamily::Godot => self.godot_view.focus = true,
+            EngineFamily::Unity => self.unity_view.focus = true,
+        }
     }
 
     pub fn waiting(&self) -> usize {
@@ -348,15 +417,234 @@ impl App {
     pub(super) fn leave_market(&mut self) {
         self.thumbs.leave_web();
         self.market.view = View::default();
+        self.market.godot_view = GodotView::default();
+        self.market.unity_view = UnityView::default();
         self.stop_loading();
     }
 
     fn stop_loading(&mut self) {
         for task in &self.tasks {
-            if [LIBRARY, LISTING].contains(&&*task.key) {
+            if [LIBRARY, LISTING, GODOT_SEARCH, GODOT_DETAIL, UNITY_META].contains(&&*task.key) {
                 task.job.cancel();
             }
         }
+    }
+
+    fn select_store(&mut self, family: EngineFamily) {
+        if self.market.store == family {
+            return;
+        }
+        self.market.store = family;
+        self.sheet = false;
+        if !self.environment.scan {
+            return;
+        }
+        match family {
+            EngineFamily::Unreal => {}
+            EngineFamily::Godot if !self.market.godot_view.loaded => self.load_godot_assets(false),
+            EngineFamily::Unity if !self.market.unity_view.loaded => self.load_unity_vault(),
+            _ => {}
+        }
+    }
+
+    fn ensure_godot(&mut self) -> Arc<GodotLibrary> {
+        self.market
+            .godot
+            .get_or_insert_with(|| Arc::new(GodotLibrary::new(self.store.clone())))
+            .clone()
+    }
+
+    pub(super) fn load_godot_assets(&mut self, force: bool) {
+        if !self.environment.scan {
+            return;
+        }
+        if self.running(GODOT_SEARCH) && !force {
+            return;
+        }
+        if force {
+            for task in &self.tasks {
+                if task.key == GODOT_SEARCH {
+                    task.job.cancel();
+                }
+            }
+        }
+        let client = self.ensure_godot();
+        let query_text = self.market.godot_view.query.trim().to_string();
+        let params = GodotQuery {
+            filter: query_text.clone(),
+            godot_version: self.market.godot_view.version.clone(),
+            sort: self.market.godot_view.sort,
+            page: 0,
+            max_results: 40,
+        };
+        self.market.godot_view.loaded = true;
+        self.market.godot_view.submitted = query_text;
+        self.market.godot_view.error = None;
+        self.start(GODOT_SEARCH, None, move |control| {
+            let result = client.search(&params, control);
+            done(move |app| {
+                let view = &mut app.market.godot_view;
+                match result {
+                    _ if app.screen != Screen::Market => {}
+                    Err(error) if error.code == Code::Cancelled => {}
+                    Err(error) => view.error = Some(error),
+                    Ok(search) => {
+                        view.error = None;
+                        view.search = Some(search);
+                    }
+                }
+            })
+        });
+    }
+
+    fn load_godot_detail(&mut self, id: &str) {
+        if !self.environment.scan || self.running(GODOT_DETAIL) {
+            return;
+        }
+        let client = self.ensure_godot();
+        let id = id.to_string();
+        self.start(GODOT_DETAIL, None, move |control| {
+            let result = client.detail(&id, control);
+            done(move |app| {
+                let cancelled = matches!(&result, Err(error) if error.code == Code::Cancelled);
+                if app.screen == Screen::Market && !cancelled {
+                    app.market.godot_view.details.insert(id, result);
+                }
+            })
+        });
+    }
+
+    pub(super) fn load_unity_vault(&mut self) {
+        if !self.environment.scan || self.running(UNITY_VAULT) {
+            return;
+        }
+        let store = self.store.clone();
+        self.market.unity_view.loaded = true;
+        self.market.unity_view.error = None;
+        self.start(UNITY_VAULT, None, move |control| {
+            let folder = unity::vault_dir(&store)?;
+            let packages = match &folder {
+                Some(dir) => unity::scan_vault(dir, control),
+                None => Ok(Vec::new()),
+            };
+            done(move |app| {
+                if app.screen != Screen::Market {
+                    return;
+                }
+                let view = &mut app.market.unity_view;
+                view.folder = folder;
+                view.meta.clear();
+                match packages {
+                    Err(error) if error.code == Code::Cancelled => {}
+                    Err(error) => {
+                        view.error = Some(error);
+                        view.packages = Some(Vec::new());
+                    }
+                    Ok(list) => {
+                        view.error = None;
+                        view.packages = Some(list);
+                    }
+                }
+            })
+        });
+    }
+
+    pub(super) fn set_unity_vault(&mut self, folder: PathBuf) {
+        let store = self.store.clone();
+        self.start("quiet", None, move |_| {
+            unity::set_vault_dir(&store, &folder)?;
+            done(Self::load_unity_vault)
+        });
+    }
+
+    fn load_unity_meta(&mut self, path: &Path) {
+        if !self.environment.scan || self.running(UNITY_META) {
+            return;
+        }
+        let key = paths::key(path);
+        let target = path.to_path_buf();
+        self.start(UNITY_META, None, move |control| {
+            let result = unity::inspect_package(&target, control);
+            done(move |app| {
+                let cancelled = matches!(&result, Err(error) if error.code == Code::Cancelled);
+                if app.screen == Screen::Market && !cancelled {
+                    app.market.unity_view.meta.insert(key, result);
+                }
+            })
+        });
+    }
+
+    fn open_godot_install(&mut self, asset: GodotAsset) {
+        let install = GodotInstall {
+            asset,
+            search: String::new(),
+            target: None,
+        };
+        self.dialog = Some(Dialog::alone(Body::GodotInstall(Box::new(install))));
+    }
+
+    pub(super) fn confirm_godot_install(&mut self, dialog: GodotInstall) {
+        let Some(project) = dialog.target else {
+            return;
+        };
+        let key = paths::key(&project);
+        if self.running(&key) {
+            let message = self.t("projects.busy");
+            return self.notify(message, dialog.asset.title, true);
+        }
+        let client = self.ensure_godot();
+        let asset = dialog.asset;
+        let title = asset.title.clone();
+        let label = self.text.tf("jobs.install", &[("name", &title)]);
+        self.start(key.clone(), Some(label), move |control| {
+            let installed = client.install_addon(&asset, &project, control)?;
+            done(move |app| {
+                app.git.remove(&key);
+                let addons = installed.addon_dirs.join(", ");
+                let message = app
+                    .text
+                    .tf("marketplace.godotInstalled", &[("name", &title)]);
+                app.notify(message, addons, false);
+            })
+        });
+    }
+
+    fn open_unity_import(&mut self, package: UnityVaultPackage) {
+        let import = UnityImport {
+            package,
+            search: String::new(),
+            target: None,
+        };
+        self.dialog = Some(Dialog::alone(Body::UnityImport(Box::new(import))));
+    }
+
+    pub(super) fn confirm_unity_import(&mut self, dialog: UnityImport) {
+        let Some(project) = dialog.target else {
+            return;
+        };
+        let package = dialog.package;
+        let title = package.name.clone();
+        let locations = self.environment.locations;
+        let engines = self.engines.clone();
+        let label = self.text.tf("jobs.install", &[("name", &title)]);
+        self.start("unity-import", Some(label), move |control| {
+            unity::import_into_project(&package.path, &project, &locations(), &engines, control)?;
+            done(move |app| {
+                let message = app
+                    .text
+                    .tf("marketplace.unityImported", &[("name", &title)]);
+                app.notify(message, project.display().to_string(), false);
+            })
+        });
+    }
+
+    fn godot_picture(&mut self, url: Option<&str>) -> Option<TextureHandle> {
+        let url = url?.trim();
+        if url.is_empty() {
+            return None;
+        }
+        let client = self.market.godot.clone()?;
+        self.thumbs.godot_web(&self.ctx, &client, url)
     }
 
     pub(super) fn refresh_market(&mut self) {
@@ -837,6 +1125,100 @@ fn plain_text(html: &str) -> String {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    match app.market.store {
+        EngineFamily::Unreal => show_unreal(app, ui),
+        EngineFamily::Godot => show_godot(app, ui),
+        EngineFamily::Unity => show_unity(app, ui),
+    }
+}
+
+fn store_tabs(app: &mut App, ui: &mut Ui) {
+    let width = (ui.available_width() - SCROLL).max(240.0);
+    let bar_h = 42.0;
+    let (bar_rect, _) = ui.allocate_exact_size(vec2(width, bar_h), Sense::hover());
+    ui.painter().rect(
+        bar_rect,
+        12,
+        theme::CARD,
+        Stroke::new(1.0, theme::LINE),
+        StrokeKind::Inside,
+    );
+    let families = [
+        EngineFamily::Unreal,
+        EngineFamily::Godot,
+        EngineFamily::Unity,
+    ];
+    let inner = bar_rect.shrink(4.0);
+    let cell_w = inner.width() / families.len() as f32;
+    for (index, family) in families.iter().copied().enumerate() {
+        let rect = Rect::from_min_size(
+            pos2(inner.left() + index as f32 * cell_w, inner.top()),
+            vec2(cell_w, inner.height()),
+        );
+        let active = app.market.store == family;
+        let response = ui.interact(rect, Id::unique(("store-family", family)), Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, family.label()));
+        if active {
+            ui.painter().rect(
+                rect,
+                8,
+                theme::CARD_SELECTED,
+                Stroke::new(1.0, theme::family_style(family).stroke),
+                StrokeKind::Inside,
+            );
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, 8, theme::CARD_HOVER);
+        }
+        let style = theme::family_style(family);
+        let text_color = if active { theme::TEXT } else { theme::TEXT_MID };
+        let icon_color = if active || response.hovered() {
+            style.text
+        } else {
+            theme::TEXT_MUTED
+        };
+        let label_text = if rect.width() < 130.0 && family == EngineFamily::Unreal {
+            family.badge()
+        } else {
+            family.label()
+        };
+        let text_font = font(
+            theme::SMALL,
+            if active {
+                Weight::Semibold
+            } else {
+                Weight::Medium
+            },
+        );
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label_text.to_string(), text_font.clone(), text_color);
+        let group_w = 20.0 + galley.size().x;
+        let start_x = rect.center().x - group_w / 2.0;
+        engine_icon_at(
+            ui,
+            pos2(start_x + 7.0, rect.center().y),
+            family,
+            14.0,
+            icon_color,
+        );
+        text_at(
+            ui,
+            pos2(start_x + 20.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label_text,
+            text_font,
+            text_color,
+            rect.width() - 28.0,
+        );
+        focus_ring(ui, &response, 8);
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            app.select_store(family);
+        }
+    }
+    ui.add_space(6.0);
+}
+
+fn show_unreal(app: &mut App, ui: &mut Ui) {
     let text = app.text.clone();
     let market = &app.market;
     let tab = market.view.tab;
@@ -883,6 +1265,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let view = &mut app.market.view;
             search.show(ui, &mut view.search, width, &mut view.focus);
         });
+        store_tabs(app, ui);
         bar(app, ui, &entries, &text);
         ui.add_space(8.0);
         match tab {
@@ -1632,27 +2015,37 @@ pub fn install_body(app: &mut App, ui: &mut Ui, dialog: &mut Install, text: &I18
 fn targets(app: &App, ui: &mut Ui, dialog: &mut Install, text: &I18n) {
     let engines = dialog.goal == Goal::Engine;
     let mut lines: Vec<(PathBuf, String, Option<String>)> = if engines {
-        let lines = app.engines.iter().map(|engine| {
-            let name = format!("UE {}   {}", engine.version, engine.path.display());
-            (engine.path.clone(), name, Some(engine.version.to_string()))
-        });
+        let lines = app
+            .engines
+            .iter()
+            .filter(|engine| engine.family == EngineFamily::Unreal)
+            .map(|engine| {
+                let name = format!("UE {}   {}", engine.version, engine.path.display());
+                (engine.path.clone(), name, Some(engine.version.to_string()))
+            });
         lines.collect()
     } else {
-        if app.projects.len() > 8 {
+        let unreal: Vec<_> = app
+            .projects
+            .iter()
+            .filter(|item| item.project.family == EngineFamily::Unreal)
+            .collect();
+        if unreal.len() > 8 {
             let width = ui.available_width();
             input(ui, &mut dialog.search, text.t("projects.search"), width);
         }
         let wanted = format::searchable(dialog.search.trim());
-        let items = app.projects.iter();
-        let items = items.filter(|item| item.search.contains(&wanted));
-        let lines = items.map(|item| {
-            let name = match &item.group {
-                Some(group) => format!("{}   UE {group}", item.project.name),
-                None => item.project.name.clone(),
-            };
-            let engine = item.project.engine_version.clone();
-            (item.project.path.clone(), name, engine)
-        });
+        let lines = unreal
+            .into_iter()
+            .filter(|item| item.search.contains(&wanted))
+            .map(|item| {
+                let name = match &item.group {
+                    Some(group) => format!("{}   UE {group}", item.project.name),
+                    None => item.project.name.clone(),
+                };
+                let engine = item.project.engine_version.clone();
+                (item.project.path.clone(), name, engine)
+            });
         lines.collect()
     };
     if lines.is_empty() {
@@ -1763,6 +2156,1007 @@ fn new_project(app: &mut App, ui: &mut Ui, dialog: &mut Install, text: &I18n) ->
     !dialog.name.trim().is_empty() && dialog.folder.is_some()
 }
 
+fn show_godot(app: &mut App, ui: &mut Ui) {
+    let text = app.text.clone();
+    let items: Vec<GodotAsset> = app
+        .market
+        .godot_view
+        .search
+        .as_ref()
+        .map(|s| s.items.clone())
+        .unwrap_or_default();
+    let wanted = app.market.godot_view.selected.clone();
+    let selected = items
+        .iter()
+        .find(|asset| wanted.as_deref() == Some(asset.id.as_str()))
+        .or_else(|| app.wide().then(|| items.first()).flatten())
+        .cloned();
+    match selected.as_ref() {
+        Some(asset) => app.side(ui, |app, ui| godot_detail(app, ui, asset, &text)),
+        None => app.sheet = false,
+    }
+    let loading = app.running(GODOT_SEARCH);
+    page(app.page_margin(), ui, |ui| {
+        let count = if loading {
+            text.t("marketplace.refreshing").to_string()
+        } else if let Some(search) = &app.market.godot_view.search {
+            if search.total > search.items.len() as u32 {
+                let shown = search.items.len();
+                let total = search.total;
+                text.tf(
+                    "marketplace.filteredCount",
+                    &[("count", &shown), ("total", &total)],
+                )
+            } else {
+                plural(app, "marketplace.count", search.items.len())
+            }
+        } else {
+            String::new()
+        };
+        let mut submit = false;
+        super::header(ui, text.t("sidebar.marketplace"), &count, |ui| {
+            let width = ui.available_width().clamp(140.0, 260.0);
+            let search = Search {
+                id: "godot-store-search",
+                hint: text.t("marketplace.godotSearch"),
+                keys: text.t("projects.searchKeys"),
+                clear: text.t("projects.clearSearch"),
+            };
+            let view = &mut app.market.godot_view;
+            let before = view.query.clone();
+            search.show(ui, &mut view.query, width, &mut view.focus);
+            if ui.input(|input| input.key_pressed(eframe::egui::Key::Enter))
+                && view.query != view.submitted
+            {
+                submit = true;
+            }
+            if before != view.query && view.query.trim().is_empty() && !view.submitted.is_empty() {
+                submit = true;
+            }
+        });
+        if submit {
+            app.load_godot_assets(true);
+        }
+        store_tabs(app, ui);
+        godot_bar(app, ui, &text);
+        ui.add_space(8.0);
+        if let Some(error) = app.market.godot_view.error.clone() {
+            let detail = error_text(&error, &text);
+            let width = ui.available_width() - SCROLL - 28.0;
+            Frame::new()
+                .fill(theme::CARD)
+                .stroke(Stroke::new(1.0, theme::DANGER_TEXT))
+                .corner_radius(theme::RADIUS_BUTTON)
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.set_max_width(width);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width((width - 140.0).max(80.0));
+                            label(
+                                ui,
+                                text.t(&error.code.key()),
+                                theme::BODY,
+                                Weight::Medium,
+                                theme::TEXT,
+                            );
+                            label(ui, &detail, theme::SMALL, Weight::Regular, theme::TEXT_MID);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(
+                                ui,
+                                Style::Secondary,
+                                None,
+                                text.t("marketplace.retry"),
+                                vec2(0.0, 36.0),
+                            )
+                            .clicked()
+                            {
+                                app.load_godot_assets(true);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        if items.is_empty() {
+            if loading || (!app.market.godot_view.loaded && app.environment.scan) {
+                return empty(ui, icon::CUBE, text.t("marketplace.godotLoading"), "");
+            }
+            if app.market.godot_view.error.is_none() {
+                empty(
+                    ui,
+                    icon::MAGNIFYING_GLASS,
+                    text.t("marketplace.godotNoResults"),
+                    text.t("marketplace.godotNoResultsDesc"),
+                );
+            }
+            return;
+        }
+        let selected_id = selected.as_ref().map(|asset| asset.id.as_str());
+        let indices: Vec<usize> = (0..items.len()).collect();
+        let lines = |columns| indices.chunks(columns).map(Line::Items).collect();
+        cards(app, ui, "godot-store", lines, |app, ui, rect, index| {
+            let asset = &items[index];
+            godot_card(app, ui, rect, asset, selected_id == Some(asset.id.as_str()));
+        });
+    });
+}
+
+fn godot_bar(app: &mut App, ui: &mut Ui, text: &I18n) {
+    let size = vec2(ui.available_width() - SCROLL, 40.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        let style = theme::family_style(EngineFamily::Godot);
+        let version_label = match &app.market.godot_view.version {
+            Some(version) => format!("Godot {version}"),
+            None => text.t("marketplace.godotAllVersions").to_string(),
+        };
+        let filter_btn = button(
+            ui,
+            Style::Secondary,
+            Some(icon::FUNNEL),
+            &version_label,
+            vec2(0.0, 38.0),
+        );
+        let mut versions: Vec<String> = app
+            .projects
+            .iter()
+            .filter(|item| item.project.family == EngineFamily::Godot)
+            .filter_map(|item| item.project.engine_version.clone())
+            .collect();
+        for known in GODOT_VERSIONS {
+            versions.push(known.to_string());
+        }
+        versions.sort_by(|a, b| compare_versions(b, a));
+        versions.dedup();
+        let mut reload = false;
+        Popup::menu(&filter_btn).show(|ui| {
+            ui.set_width(180.0);
+            if choice(
+                ui,
+                app.market.godot_view.version.is_none(),
+                text.t("marketplace.godotAllVersions"),
+            ) {
+                app.market.godot_view.version = None;
+                reload = true;
+                ui.close();
+            }
+            for version in versions {
+                let on = app.market.godot_view.version.as_deref() == Some(version.as_str());
+                if choice(ui, on, &format!("Godot {version}")) {
+                    app.market.godot_view.version = Some(version);
+                    reload = true;
+                    ui.close();
+                }
+            }
+        });
+        if app.market.godot_view.version.is_some() {
+            let dot = Rect::from_center_size(
+                pos2(filter_btn.rect.right() - 6.0, filter_btn.rect.top() + 6.0),
+                Vec2::splat(6.0),
+            );
+            ui.painter().circle_filled(dot.center(), 3.0, style.text);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let icon_size = Vec2::splat(40.0);
+            let refresh = icon_button(
+                ui,
+                icon::ARROWS_CLOCKWISE,
+                text.t("marketplace.refresh"),
+                icon_size,
+                theme::CARD,
+            );
+            if refresh.clicked() {
+                reload = true;
+            }
+            let sort = icon_button(
+                ui,
+                icon::SORT_ASCENDING,
+                text.t("projects.sortBy"),
+                icon_size,
+                theme::CARD,
+            );
+            Popup::menu(&sort).show(|ui| {
+                ui.set_width(200.0);
+                for (order, key) in GODOT_ORDERS {
+                    if choice(ui, app.market.godot_view.sort == order, text.t(key)) {
+                        app.market.godot_view.sort = order;
+                        reload = true;
+                        ui.close();
+                    }
+                }
+            });
+            if button(
+                ui,
+                Style::Secondary,
+                Some(icon::MAGNIFYING_GLASS),
+                text.t("marketplace.godotSearchButton"),
+                vec2(0.0, 38.0),
+            )
+            .clicked()
+            {
+                reload = true;
+            }
+        });
+        if reload {
+            app.load_godot_assets(true);
+        }
+    });
+}
+
+fn godot_card(app: &mut App, ui: &mut Ui, rect: Rect, asset: &GodotAsset, selected: bool) {
+    let response = ui.interact(rect, Id::unique(("godot-asset", &asset.id)), Sense::click());
+    let label_text = if asset.author.is_empty() {
+        asset.title.clone()
+    } else {
+        format!("{}, {}", asset.title, asset.author)
+    };
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label_text));
+    if response.clicked() {
+        app.market.godot_view.selected = Some(asset.id.clone());
+        app.sheet = !app.wide();
+    }
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    surface(ui, rect, &response, selected);
+    let texture = app.godot_picture(asset.icon_url.as_deref());
+    let image_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - CARD_TEXT));
+    if texture.is_some() {
+        card_image(ui, rect, texture.as_ref());
+    } else {
+        let style = theme::family_style(EngineFamily::Godot);
+        ui.painter().rect_filled(
+            image_rect,
+            CornerRadius {
+                nw: theme::RADIUS_CARD,
+                ne: theme::RADIUS_CARD,
+                sw: 0,
+                se: 0,
+            },
+            style.fill,
+        );
+        engine_icon_at(
+            ui,
+            image_rect.center(),
+            EngineFamily::Godot,
+            42.0,
+            style.text,
+        );
+    }
+    outline(ui, rect, &response, selected);
+    let (left, right) = (rect.left() + 14.0, rect.right() - 14.0);
+    let top = rect.bottom() - CARD_TEXT;
+    let width = right - left;
+    let title = font(theme::HEADING, Weight::Semibold);
+    text_at(
+        ui,
+        pos2(left, top + 22.0),
+        Align2::LEFT_CENTER,
+        &asset.title,
+        title,
+        theme::TEXT,
+        width,
+    );
+    let y = top + 46.0;
+    let small = font(theme::SMALL, Weight::Regular);
+    let mut meta_parts = Vec::new();
+    if !asset.godot_version.is_empty() {
+        meta_parts.push(asset.godot_version.clone());
+    }
+    if !asset.license.is_empty() {
+        meta_parts.push(asset.license.clone());
+    }
+    let meta = meta_parts.join(" · ");
+    let style = theme::family_style(EngineFamily::Godot);
+    let drawn = text_at(
+        ui,
+        pos2(right, y),
+        Align2::RIGHT_CENTER,
+        &meta,
+        small.clone(),
+        style.text,
+        width,
+    );
+    let space = drawn.left() - left - 8.0;
+    if space > 24.0 {
+        text_at(
+            ui,
+            pos2(left, y),
+            Align2::LEFT_CENTER,
+            &asset.author,
+            small,
+            theme::TEXT_MUTED,
+            space,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand);
+}
+
+fn godot_detail(app: &mut App, ui: &mut Ui, base: &GodotAsset, text: &I18n) {
+    if !app.market.godot_view.details.contains_key(&base.id) && app.environment.scan {
+        app.load_godot_detail(&base.id);
+    }
+    let cached = app.market.godot_view.details.get(&base.id).cloned();
+    let asset = match &cached {
+        Some(Ok(full)) => full.clone(),
+        _ => base.clone(),
+    };
+    scroll("godot-asset").id_salt(&asset.id).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let width = ui.available_width();
+        let (hero, _) = ui.allocate_exact_size(vec2(width, width * 0.54), Sense::hover());
+        let texture = app.godot_picture(asset.icon_url.as_deref());
+        if texture.is_some() {
+            picture(ui, hero, texture.as_ref(), CornerRadius::ZERO);
+        } else {
+            let style = theme::family_style(EngineFamily::Godot);
+            ui.painter()
+                .rect_filled(hero, CornerRadius::ZERO, style.fill);
+            engine_icon_at(ui, hero.center(), EngineFamily::Godot, 64.0, style.text);
+        }
+        Frame::new()
+            .inner_margin(Margin::symmetric(24, 18))
+            .show(ui, |ui| {
+                label(ui, &asset.title, 24.0, Weight::Bold, theme::TEXT);
+                ui.add_space(4.0);
+                if !asset.author.is_empty() {
+                    label(
+                        ui,
+                        &asset.author,
+                        theme::BODY,
+                        Weight::Regular,
+                        theme::TEXT_MUTED,
+                    );
+                }
+                ui.add_space(14.0);
+                let size = vec2(ui.available_width(), 46.0);
+                if button(
+                    ui,
+                    Style::Primary,
+                    Some(icon::DOWNLOAD_SIMPLE),
+                    text.t("marketplace.godotInstall"),
+                    size,
+                )
+                .clicked()
+                {
+                    app.open_godot_install(asset.clone());
+                }
+                ui.add_space(12.0);
+                if !asset.category.is_empty() {
+                    fact(
+                        ui,
+                        None,
+                        text.t("marketplace.godotCategory"),
+                        &asset.category,
+                    );
+                }
+                if !asset.license.is_empty() {
+                    fact(ui, None, text.t("marketplace.godotLicense"), &asset.license);
+                }
+                if !asset.godot_version.is_empty() {
+                    fact(
+                        ui,
+                        None,
+                        text.t("marketplace.godotVersion"),
+                        &asset.godot_version,
+                    );
+                }
+                if !asset.version.is_empty() {
+                    fact(
+                        ui,
+                        None,
+                        text.t("marketplace.godotAssetVersion"),
+                        &asset.version,
+                    );
+                }
+                if !asset.modify_date.is_empty() {
+                    let date = asset
+                        .modify_date
+                        .split(' ')
+                        .next()
+                        .unwrap_or(&asset.modify_date);
+                    fact(ui, None, text.t("marketplace.godotUpdated"), date);
+                }
+                separator(ui, 14.0);
+                label(
+                    ui,
+                    text.t("marketplace.description"),
+                    theme::BODY,
+                    Weight::Semibold,
+                    theme::TEXT,
+                );
+                ui.add_space(8.0);
+                let (desc_text, desc_color) = match &cached {
+                    None if app.environment.scan => {
+                        (text.t("common.loading").to_string(), theme::TEXT_MUTED)
+                    }
+                    Some(Err(error)) => (error_text(error, text), theme::DANGER_TEXT),
+                    _ if asset.description.trim().is_empty() => {
+                        (text.t("marketplace.noDesc").to_string(), theme::TEXT_MUTED)
+                    }
+                    _ => (asset.description.trim().to_string(), theme::TEXT_MID),
+                };
+                ui.add(
+                    Label::new(
+                        RichText::new(desc_text)
+                            .color(desc_color)
+                            .line_height(Some(22.0)),
+                    )
+                    .wrap(),
+                );
+                separator(ui, 14.0);
+                let color = theme::TEXT_MID;
+                if action_row(
+                    ui,
+                    icon::ARROW_SQUARE_OUT,
+                    text.t("marketplace.godotOpenLibrary"),
+                    color,
+                )
+                .clicked()
+                {
+                    app.ctx
+                        .open_url(OpenUrl::new_tab(godot::asset_page_url(&asset.id)));
+                }
+                if let Some(repo) = asset.browse_url.as_deref().and_then(godot::safe_browse_url)
+                    && action_row(ui, icon::CODE, text.t("marketplace.godotOpenRepo"), color)
+                        .clicked()
+                {
+                    app.ctx.open_url(OpenUrl::new_tab(repo.to_string()));
+                }
+            });
+    });
+}
+
+fn show_unity(app: &mut App, ui: &mut Ui) {
+    let text = app.text.clone();
+    let all_packages: Vec<UnityVaultPackage> =
+        app.market.unity_view.packages.clone().unwrap_or_default();
+    let query = format::searchable(app.market.unity_view.search.trim());
+    let mut shown: Vec<UnityVaultPackage> = all_packages
+        .iter()
+        .filter(|pkg| {
+            query.is_empty()
+                || format::searchable(&pkg.name).contains(&query)
+                || format::searchable(&pkg.category).contains(&query)
+        })
+        .cloned()
+        .collect();
+    match app.market.unity_view.sort {
+        UnitySort::Name => shown.sort_by_cached_key(|pkg| format::searchable(&pkg.name)),
+        UnitySort::NameDown => {
+            shown.sort_by_cached_key(|pkg| std::cmp::Reverse(format::searchable(&pkg.name)));
+        }
+        UnitySort::Size => shown.sort_by_key(|pkg| std::cmp::Reverse(pkg.size)),
+        UnitySort::Date => shown.sort_by(|a, b| b.modified.total_cmp(&a.modified)),
+    }
+    let wanted = app.market.unity_view.selected.as_deref();
+    let selected = shown
+        .iter()
+        .find(|pkg| wanted == Some(&paths::key(&pkg.path)))
+        .or_else(|| app.wide().then(|| shown.first()).flatten())
+        .cloned();
+    match selected.as_ref() {
+        Some(pkg) => app.side(ui, |app, ui| unity_detail(app, ui, pkg, &text)),
+        None => app.sheet = false,
+    }
+    let scanning = app.running(UNITY_VAULT);
+    page(app.page_margin(), ui, |ui| {
+        let count = if scanning {
+            text.t("marketplace.unityScanning").to_string()
+        } else if all_packages.is_empty() {
+            String::new()
+        } else if !query.is_empty() {
+            let total = all_packages.len();
+            text.tf(
+                "marketplace.filteredCount",
+                &[("count", &shown.len()), ("total", &total)],
+            )
+        } else {
+            plural(app, "marketplace.count", all_packages.len())
+        };
+        super::header(ui, text.t("sidebar.marketplace"), &count, |ui| {
+            let width = ui.available_width().clamp(140.0, 260.0);
+            let search = Search {
+                id: "unity-store-search",
+                hint: text.t("marketplace.unitySearch"),
+                keys: text.t("projects.searchKeys"),
+                clear: text.t("projects.clearSearch"),
+            };
+            let view = &mut app.market.unity_view;
+            search.show(ui, &mut view.search, width, &mut view.focus);
+        });
+        store_tabs(app, ui);
+        unity_bar(app, ui, &text);
+        ui.add_space(6.0);
+        if let Some(folder) = &app.market.unity_view.folder {
+            let path = folder.display().to_string();
+            let line = format!("{}: {path}", text.t("marketplace.unityVaultFolder"));
+            ui.add(
+                Label::new(
+                    RichText::new(line)
+                        .size(theme::SMALL)
+                        .color(theme::TEXT_MUTED),
+                )
+                .truncate(),
+            )
+            .on_hover_text(path);
+        }
+        if let Some(error) = app.market.unity_view.error.clone() {
+            let line = error_text(&error, &text);
+            label(ui, &line, theme::SMALL, Weight::Regular, theme::DANGER_TEXT);
+        }
+        ui.add_space(4.0);
+        if shown.is_empty() {
+            if scanning {
+                return empty(ui, icon::ARCHIVE, text.t("marketplace.unityScanning"), "");
+            }
+            if !query.is_empty() {
+                empty(
+                    ui,
+                    icon::MAGNIFYING_GLASS,
+                    text.t("marketplace.noMatch"),
+                    text.t("marketplace.noMatchDesc"),
+                );
+                ui.vertical_centered(|ui| {
+                    if button(
+                        ui,
+                        Style::Secondary,
+                        None,
+                        text.t("projects.clearAll"),
+                        vec2(0.0, 40.0),
+                    )
+                    .clicked()
+                    {
+                        app.market.unity_view.search.clear();
+                    }
+                });
+                return;
+            }
+            empty(
+                ui,
+                icon::ARCHIVE,
+                text.t("marketplace.unityNoVault"),
+                text.t("marketplace.unityNoVaultDesc"),
+            );
+            return;
+        }
+        let selected_key = selected.as_ref().map(|pkg| paths::key(&pkg.path));
+        let indices: Vec<usize> = (0..shown.len()).collect();
+        let lines = |columns| indices.chunks(columns).map(Line::Items).collect();
+        cards(app, ui, "unity-store", lines, |app, ui, rect, index| {
+            let pkg = &shown[index];
+            let key = paths::key(&pkg.path);
+            unity_card(
+                app,
+                ui,
+                rect,
+                pkg,
+                selected_key.as_deref() == Some(key.as_str()),
+                &text,
+            );
+        });
+    });
+}
+
+fn unity_bar(app: &mut App, ui: &mut Ui, text: &I18n) {
+    let size = vec2(ui.available_width() - SCROLL, 40.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        if button(
+            ui,
+            Style::Secondary,
+            Some(icon::FOLDER),
+            text.t("marketplace.chooseUnityVault"),
+            vec2(0.0, 38.0),
+        )
+        .clicked()
+        {
+            app.pick = Some(Pick::UnityVault);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let icon_size = Vec2::splat(40.0);
+            if icon_button(
+                ui,
+                icon::ARROWS_CLOCKWISE,
+                text.t("marketplace.refresh"),
+                icon_size,
+                theme::CARD,
+            )
+            .clicked()
+            {
+                app.load_unity_vault();
+            }
+            let sort = icon_button(
+                ui,
+                icon::SORT_ASCENDING,
+                text.t("projects.sortBy"),
+                icon_size,
+                theme::CARD,
+            );
+            Popup::menu(&sort).show(|ui| {
+                ui.set_width(180.0);
+                for (order, key) in UNITY_ORDERS {
+                    if choice(ui, app.market.unity_view.sort == order, text.t(key)) {
+                        app.market.unity_view.sort = order;
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn unity_card(
+    app: &mut App,
+    ui: &mut Ui,
+    rect: Rect,
+    pkg: &UnityVaultPackage,
+    selected: bool,
+    text: &I18n,
+) {
+    let key = paths::key(&pkg.path);
+    let response = ui.interact(rect, Id::unique(("unity-pkg", &key)), Sense::click());
+    let size_text = format::size(pkg.size, text);
+    let label_text = format!("{}, {size_text}", pkg.name);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label_text));
+    if response.clicked() {
+        app.market.unity_view.selected = Some(key);
+        app.sheet = !app.wide();
+    }
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    surface(ui, rect, &response, selected);
+    let image_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - CARD_TEXT));
+    let style = theme::family_style(EngineFamily::Unity);
+    ui.painter().rect_filled(
+        image_rect,
+        CornerRadius {
+            nw: theme::RADIUS_CARD,
+            ne: theme::RADIUS_CARD,
+            sw: 0,
+            se: 0,
+        },
+        style.fill,
+    );
+    engine_icon_at(
+        ui,
+        image_rect.center(),
+        EngineFamily::Unity,
+        42.0,
+        style.text,
+    );
+    outline(ui, rect, &response, selected);
+    let (left, right) = (rect.left() + 14.0, rect.right() - 14.0);
+    let top = rect.bottom() - CARD_TEXT;
+    let width = right - left;
+    text_at(
+        ui,
+        pos2(left, top + 22.0),
+        Align2::LEFT_CENTER,
+        &pkg.name,
+        font(theme::HEADING, Weight::Semibold),
+        theme::TEXT,
+        width,
+    );
+    let y = top + 46.0;
+    let small = font(theme::SMALL, Weight::Regular);
+    let drawn = text_at(
+        ui,
+        pos2(right, y),
+        Align2::RIGHT_CENTER,
+        &size_text,
+        small.clone(),
+        style.text,
+        width,
+    );
+    let space = drawn.left() - left - 8.0;
+    if space > 24.0 && !pkg.category.is_empty() {
+        text_at(
+            ui,
+            pos2(left, y),
+            Align2::LEFT_CENTER,
+            &pkg.category,
+            small,
+            theme::TEXT_MUTED,
+            space,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand);
+}
+
+fn unity_detail(app: &mut App, ui: &mut Ui, pkg: &UnityVaultPackage, text: &I18n) {
+    let key = paths::key(&pkg.path);
+    if !app.market.unity_view.meta.contains_key(&key) && app.environment.scan {
+        app.load_unity_meta(&pkg.path);
+    }
+    let meta = app.market.unity_view.meta.get(&key).cloned();
+    let is_unsafe = matches!(&meta, Some(Ok(m)) if !m.unsafe_paths.is_empty());
+    scroll("unity-pkg-detail").id_salt(&key).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let width = ui.available_width();
+        let (hero, _) = ui.allocate_exact_size(vec2(width, width * 0.44), Sense::hover());
+        let style = theme::family_style(EngineFamily::Unity);
+        ui.painter()
+            .rect_filled(hero, CornerRadius::ZERO, style.fill);
+        engine_icon_at(ui, hero.center(), EngineFamily::Unity, 64.0, style.text);
+        Frame::new()
+            .inner_margin(Margin::symmetric(24, 18))
+            .show(ui, |ui| {
+                label(ui, &pkg.name, 24.0, Weight::Bold, theme::TEXT);
+                ui.add_space(4.0);
+                if !pkg.category.is_empty() {
+                    label(
+                        ui,
+                        &pkg.category,
+                        theme::BODY,
+                        Weight::Regular,
+                        theme::TEXT_MUTED,
+                    );
+                }
+                ui.add_space(14.0);
+                let size = vec2(ui.available_width(), 46.0);
+                let enabled = !is_unsafe;
+                if ui
+                    .add_enabled_ui(enabled, |ui| {
+                        button(
+                            ui,
+                            Style::Primary,
+                            Some(icon::PLUS),
+                            text.t("marketplace.unityImport"),
+                            size,
+                        )
+                        .clicked()
+                    })
+                    .inner
+                {
+                    app.open_unity_import(pkg.clone());
+                }
+                if is_unsafe {
+                    ui.add_space(8.0);
+                    label(
+                        ui,
+                        text.t("marketplace.unityUnsafePackage"),
+                        theme::SMALL,
+                        Weight::Medium,
+                        theme::DANGER_TEXT,
+                    );
+                }
+                ui.add_space(12.0);
+                let disk = format::size(pkg.size, text);
+                fact(ui, None, text.t("marketplace.downloadSize"), &disk);
+                if pkg.modified > 0.0 {
+                    let date = format::moment(pkg.modified, text);
+                    fact(ui, None, text.t("projects.modified"), &date);
+                }
+                if let Some(Ok(info)) = &meta {
+                    let count = info.asset_count.to_string();
+                    fact(ui, None, text.t("marketplace.unityAssetCount"), &count);
+                    if let Some(root) = &info.root_folder {
+                        fact(ui, None, text.t("marketplace.unityRootFolder"), root);
+                    }
+                    if !info.sample_assets.is_empty() {
+                        separator(ui, 14.0);
+                        label(
+                            ui,
+                            text.t("marketplace.unityContents"),
+                            theme::BODY,
+                            Weight::Semibold,
+                            theme::TEXT,
+                        );
+                        ui.add_space(8.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for entry in info.sample_assets.iter().take(8) {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(entry)
+                                        .size(theme::SMALL)
+                                        .color(theme::TEXT_MID),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        if info.asset_count > 8 {
+                            let more = info.asset_count - 8;
+                            let line = text.tf("marketplace.unityMoreAssets", &[("count", &more)]);
+                            label(ui, &line, theme::SMALL, Weight::Regular, theme::TEXT_MUTED);
+                        }
+                    }
+                } else if let Some(Err(error)) = &meta {
+                    separator(ui, 14.0);
+                    let line = error_text(error, text);
+                    label(ui, &line, theme::SMALL, Weight::Regular, theme::DANGER_TEXT);
+                } else if app.environment.scan {
+                    separator(ui, 14.0);
+                    label(
+                        ui,
+                        text.t("common.loading"),
+                        theme::SMALL,
+                        Weight::Regular,
+                        theme::TEXT_MUTED,
+                    );
+                }
+                separator(ui, 14.0);
+                let color = theme::TEXT_MID;
+                let file_path = pkg.path.clone();
+                if action_row(
+                    ui,
+                    icon::ARROW_SQUARE_OUT,
+                    text.t("marketplace.unityOpenFile"),
+                    color,
+                )
+                .clicked()
+                {
+                    app.quietly(move |_| launch::open(&file_path));
+                }
+                let show_path = pkg.path.clone();
+                if action_row(ui, icon::FOLDER, text.t("marketplace.openFolder"), color).clicked() {
+                    app.quietly(move |_| launch::show_in_folder(&show_path));
+                }
+            });
+    });
+}
+
+pub struct GodotInstall {
+    asset: GodotAsset,
+    search: String,
+    target: Option<PathBuf>,
+}
+
+pub fn godot_install_body(
+    app: &mut App,
+    ui: &mut Ui,
+    dialog: &mut GodotInstall,
+    text: &I18n,
+) -> Outcome {
+    label(
+        ui,
+        &dialog.asset.title,
+        theme::BODY,
+        Weight::Regular,
+        theme::TEXT_MUTED,
+    );
+    let godot_projects: Vec<_> = app
+        .projects
+        .iter()
+        .filter(|item| item.project.family == EngineFamily::Godot)
+        .collect();
+    if godot_projects.is_empty() {
+        plain(ui, text.t("marketplace.godotNoProjects"));
+        return buttons(
+            ui,
+            text,
+            "marketplace.install",
+            Style::Primary,
+            false,
+            false,
+        );
+    }
+    if godot_projects.len() > 8 {
+        let width = ui.available_width();
+        input(ui, &mut dialog.search, text.t("projects.search"), width);
+    }
+    let wanted = format::searchable(dialog.search.trim());
+    let mut picked = None;
+    let height = (app.ctx.content_rect().height() * 0.3).min(240.0);
+    scroll("godot-targets")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for item in godot_projects {
+                if !item.search.contains(&wanted) {
+                    continue;
+                }
+                let name = match &item.group {
+                    Some(group) => format!("{}   Godot {group}", item.project.name),
+                    None => item.project.name.clone(),
+                };
+                let on = dialog.target.as_ref() == Some(&item.project.path);
+                let fits = !dialog.asset.godot_version.is_empty()
+                    && item.project.engine_version.as_deref().is_some_and(|v| {
+                        v.starts_with(&dialog.asset.godot_version)
+                            || dialog.asset.godot_version.starts_with(v)
+                    });
+                let mark = fits.then(|| text.t("marketplace.fitsShort"));
+                if noted(ui, on, &name, mark) {
+                    picked = Some(item.project.path.clone());
+                }
+            }
+        });
+    if picked.is_some() {
+        dialog.target = picked;
+    }
+    buttons(
+        ui,
+        text,
+        "marketplace.install",
+        Style::Primary,
+        dialog.target.is_some(),
+        false,
+    )
+}
+
+pub struct UnityImport {
+    package: UnityVaultPackage,
+    search: String,
+    target: Option<PathBuf>,
+}
+
+pub fn unity_import_body(
+    app: &mut App,
+    ui: &mut Ui,
+    dialog: &mut UnityImport,
+    text: &I18n,
+) -> Outcome {
+    label(
+        ui,
+        &dialog.package.name,
+        theme::BODY,
+        Weight::Regular,
+        theme::TEXT_MUTED,
+    );
+    let unity_projects: Vec<_> = app
+        .projects
+        .iter()
+        .filter(|item| item.project.family == EngineFamily::Unity)
+        .collect();
+    if unity_projects.is_empty() {
+        plain(ui, text.t("marketplace.unityNoProjects"));
+        return buttons(
+            ui,
+            text,
+            "marketplace.unityImport",
+            Style::Primary,
+            false,
+            false,
+        );
+    }
+    if unity_projects.len() > 8 {
+        let width = ui.available_width();
+        input(ui, &mut dialog.search, text.t("projects.search"), width);
+    }
+    let wanted = format::searchable(dialog.search.trim());
+    let mut picked = None;
+    let height = (app.ctx.content_rect().height() * 0.3).min(240.0);
+    scroll("unity-targets")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for item in unity_projects {
+                if !item.search.contains(&wanted) {
+                    continue;
+                }
+                let name = match &item.group {
+                    Some(group) => format!("{}   Unity {group}", item.project.name),
+                    None => item.project.name.clone(),
+                };
+                let has_editor = super::engines::engine_of(item, &app.engines).is_some();
+                let on = dialog.target.as_ref() == Some(&item.project.path);
+                let mark = Some(text.t(if has_editor {
+                    "marketplace.unityEditorReady"
+                } else {
+                    "marketplace.unityEditorMissing"
+                }));
+                if noted(ui, on, &name, mark) {
+                    picked = Some(item.project.path.clone());
+                }
+            }
+        });
+    if picked.is_some() {
+        dialog.target = picked;
+    }
+    buttons(
+        ui,
+        text,
+        "marketplace.unityImport",
+        Style::Primary,
+        dialog.target.is_some(),
+        false,
+    )
+}
+
 #[cfg(test)]
 #[derive(Default)]
 pub struct Demo {
@@ -1801,6 +3195,49 @@ impl Market {
 
     pub fn show_tab(&mut self, index: usize) {
         self.view.tab = TABS[index];
+    }
+
+    pub fn show_store(&mut self, family: EngineFamily) {
+        self.store = family;
+    }
+
+    pub fn demo_godot(&mut self, items: Vec<GodotAsset>) {
+        let total = items.len() as u32;
+        let first = items.first().map(|a| a.id.clone());
+        let mut details = HashMap::new();
+        for item in &items {
+            details.insert(item.id.clone(), Ok(item.clone()));
+        }
+        self.godot_view = GodotView {
+            search: Some(GodotSearch {
+                items,
+                page: 0,
+                pages: 1,
+                total,
+            }),
+            details,
+            selected: first,
+            loaded: true,
+            ..GodotView::default()
+        };
+    }
+
+    pub fn demo_unity(
+        &mut self,
+        folder: PathBuf,
+        packages: Vec<UnityVaultPackage>,
+        meta: HashMap<String, UnityPackageMeta>,
+    ) {
+        let first = packages.first().map(|p| paths::key(&p.path));
+        let meta = meta.into_iter().map(|(k, v)| (k, Ok(v))).collect();
+        self.unity_view = UnityView {
+            folder: Some(folder),
+            packages: Some(packages),
+            meta,
+            selected: first,
+            loaded: true,
+            ..UnityView::default()
+        };
     }
 
     pub fn select(&mut self, title: &str) {

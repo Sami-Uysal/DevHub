@@ -320,7 +320,7 @@ fn pause(time: Duration, control: &Control) -> Result<(), Error> {
     }
 }
 
-pub(super) fn query(fields: &[(&str, &str)]) -> String {
+pub(crate) fn query(fields: &[(&str, &str)]) -> String {
     let parts: Vec<_> = fields
         .iter()
         .map(|(name, value)| format!("{name}={}", encode(value)))

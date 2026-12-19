@@ -8,7 +8,7 @@ if [[ "${1:-}" == "--skip-build" ]]; then
   SKIP_BUILD=1
 fi
 
-VERSION="$(python3 -c 'import json, subprocess; m = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])); print(next(p["version"] for p in m["packages"] if p["name"] == "dev-hub"))')"
+VERSION="$(python3 -c 'import json, subprocess; m = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"])); print(next(p["version"] for p in m["packages"] if p["name"] == "dev-hub"))')"
 DEB_VERSION="${VERSION//-/\~}"
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then

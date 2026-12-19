@@ -1,70 +1,67 @@
-# UnrealHub
+# DevHub
 
-**TR** | [EN](README_EN.md) | [中文](README_ZH.md)
+**EN** | [TR](README_TR.md) | [中文](README_ZH.md)
 
-Unreal Engine projelerinizi ve motor sürümlerinizi tek pencereden yöneten, açık kaynaklı masaüstü uygulaması. Epic Games Launcher'ı açmadan projeyi bulur, doğru motorla başlatır ve bakımını yapar.
+An open-source, multi-engine desktop manager for **Unreal Engine**, **Unity**, and **Godot** projects. It discovers your projects and installed editors, launches each project with the matching engine, and provides day-to-day maintenance tools in a single fast native window.
 
-![Projeler ekranı](docs/screens/projects-tr.png)
+> DevHub is a fork of [UnrealHub](https://github.com/Sami-Uysal/UnrealHub), expanded from an Unreal-only manager into a unified hub for Unreal Engine, Unity, and Godot.
 
-2.0 sürümü Rust ile baştan yazıldı; Electron ve tarayıcı motoru kalktı. Geliştirme bilgisayarında, 300 örnek projeyle ilk kare 219-266 ms'de hazır oldu ve bellek kullanımı 100 MB dolayında kaldı. Uygulama kullanım verisi toplamaz.
+Built in Rust with `eframe`/`egui` (no Electron or bundled browser). The app collects no usage telemetry.
 
-## Neler yapar
+## Features
 
-**Projeler.** Seçtiğiniz klasörleri tarar, projeleri kart ya da liste olarak gösterir. Motor sürümüne, etikete ve favorilere göre süzer. Projeyi kopyalar, önbelleğini temizler, zip yedeğini alır, motorunu değiştirir ya da geri dönüşüm kutusuna gönderir.
+- **Multi-Engine Projects.** Scans your chosen folders recursively for Unreal (`.uproject`), Unity (project folders with `ProjectSettings/ProjectVersion.txt`), and Godot (`project.godot`) projects. Displays them grouped by engine family swimlanes or filtered via top engine tabs, with tags, favorites, notes, size tracking, cache cleanup, cloning, ZIP backup, and recycle-bin deletion.
+- **Engines.** Automatically detects Unreal Engine installs (Epic Games Launcher & source builds), Unity editors (Unity Hub & standard locations), and Godot binaries/app bundles. Supports custom search folders and engine family filtering.
+- **Notes & Task Board.** Every project includes personal notes and a drag-and-drop Kanban task board.
+- **Git & LFS.** Shows commit history, branches, and working tree changes. Supports one-click commits and initializing repositories with engine-specific `.gitignore` and Git LFS `.gitattributes` templates for Unreal, Unity, and Godot. Requires Git to be installed.
+- **Configuration, Plugins, Packages & Addons.**
+  - **Unreal:** Edit INI config files (such as `DefaultEngine.ini`) and project plugins without opening the editor.
+  - **Unity:** Inspect `Packages/manifest.json` and embedded packages directly from the inspector.
+  - **Godot:** Browse and toggle project `addons/` directly.
+- **Multi-Engine Marketplace.**
+  - **Unreal Engine:** Epic/Fab library listing, download queue, Vault cache, and conflict-safe installation with backups. *(Uses unofficial Epic endpoints and may change if Epic updates them.)*
+  - **Godot:** Search and browse the official Godot Asset Library API, filter by Godot version, verify optional SHA-256 digests, and safely extract archives into a project's `addons/` folder with path-traversal, symlink, and ZIP-bomb protection.
+  - **Unity:** Scan a local `.unitypackage` Vault folder, inspect package metadata and asset contents with safety checks, and launch import into a chosen Unity project via `-importPackage`.
+- **CLI.** Includes headless inspection commands:
+  ```text
+  dev-hub scan engines|projects [--data-dir DIR]
+  dev-hub project info|size|stats|plugins|packages|addons|configs|git|log PROJECT
+  dev-hub engine plugins DIR
+  ```
 
-**Motorlar.** Epic ile kurulan ve kaynaktan derlenen Unreal sürümlerini bulur.
+## Installation
 
-<img src="docs/screens/engines-tr.png" width="700" alt="Motorlar ekranı">
+Supports 64-bit Windows 10/11, Linux (x86_64), and macOS. Release assets on [Releases](https://github.com/Sami-Uysal/DevHub/releases):
 
-**Notlar ve görev panosu.** Her projenin kendi notu ve sürükle-bırak görev panosu vardır.
+- **Windows:** `DevHub-Setup-<version>.exe` (per-user installer with in-app updates, no admin rights required) or `DevHub-Portable-<version>.exe` (single-file portable executable).
+- **Linux:** `dev-hub_<version>_amd64.deb` or `DevHub-<version>.AppImage`.
+- **macOS:** `DevHub-<version>-<arch>.dmg` or `DevHub-<version>-<arch>-mac.zip`.
 
-<img src="docs/screens/board-tr.png" width="700" alt="Görev panosu">
+Binaries are not code-signed, so your OS may ask for confirmation on first launch. Verify downloads using `SHA256SUMS.txt`.
 
-**Git.** Commit geçmişini, dalları ve değişen dosyaları gösterir; tek düğmeyle commit alır ya da Unreal için hazır bir `.gitignore` ile depo oluşturur. Bilgisayarda Git kurulu olmalıdır.
+Data is stored in `%APPDATA%\dev-hub` (Windows), `~/.config/dev-hub` (Linux), or `~/Library/Application Support/dev-hub` (macOS). On first launch, if an existing `unreal-hub` data directory is present and the `dev-hub` directory does not yet exist, DevHub safely copies JSON data files (excluding `epic_token.json` and `scan-cache.json`) without modifying the original `unreal-hub` folder.
 
-<img src="docs/screens/git-tr.png" width="700" alt="Git geçmişi">
+## Development
 
-**Yapılandırma ve eklentiler.** `DefaultEngine.ini` gibi dosyaları ve projenin eklentilerini editörü açmadan düzenler.
+Requires Rust `1.100.1`. On Windows, Visual Studio C++ build tools are also required.
 
-<img src="docs/screens/config-tr.png" width="700" alt="Yapılandırma ekranı">
-
-**Mağaza.** Epic hesabınızdaki Fab kütüphanesini listeler, paketi indirir ve projeye kurar. Bu bölüm henüz gerçek bir hesapla denenmedi ve Epic'in resmi olmayan uçlarını kullanır; Epic bunları değiştirirse çalışmayabilir.
-
-## Kurulum
-
-Windows 10/11 (64 bit), Linux (x86_64) ve macOS (Apple Silicon) desteklenir. [Releases](https://github.com/Sami-Uysal/UnrealHub/releases) sayfasındaki dosyalar:
-
-- **Windows:** `UnrealHub-Setup-<sürüm>.exe` (yalnız sizin hesabınıza kurar, yönetici izni istemez ve uygulama içi güncelleme alır) veya `UnrealHub-Portable-<sürüm>.exe` (kurulumsuz tek dosya).
-- **Linux:** `unreal-hub_<sürüm>_amd64.deb` veya `UnrealHub-<sürüm>.AppImage`.
-- **macOS:** `UnrealHub-<sürüm>-arm64.dmg` veya `UnrealHub-<sürüm>-arm64-mac.zip`.
-
-Programlar imzalı değildir; işletim sisteminiz ilk açılışta onay isteyebilir. İndirdiğiniz dosyaları `SHA256SUMS.txt` ile doğrulayabilirsiniz.
-
-Windows'ta 1.6.x sürümünün üzerine kurulabilir: eski program kaldırılır, projeleriniz, notlarınız ve ayarlarınız kalır. Verileriniz Windows'ta `%APPDATA%\unreal-hub`, Linux'ta `~/.config/unreal-hub`, macOS'ta `~/Library/Application Support/unreal-hub` klasöründe durur.
-
-## Flow Launcher
-
-Projeleri klavyeden aramak ve açmak için [Flow Launcher eklentisi](https://github.com/Sami-Uysal/Flow.Launcher.Plugin.UnrealHub) kullanılabilir.
-
-## Geliştirme
-
-Rust 1.100 ve Visual Studio C++ derleme araçları gerekir.
-
-```powershell
-cargo run
-cargo test
+```sh
+cargo run --locked
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
-Kurulum programını ve taşınabilir dosyayı `target/dist` içine üretmek için (PowerShell 7):
+Packaging scripts live in `packaging/`:
 
-```powershell
-pwsh packaging/build.ps1
-```
+- **Windows (PowerShell 7):** `pwsh packaging/build.ps1`
+- **Linux:** `bash packaging/build-linux.sh`
+- **macOS:** `bash packaging/build-macos.sh`
 
-## Çeviri
+## Translations
 
-Yeni dil için kod yazmak gerekmez, `locales/` içine tek dosya yeter: [docs/TRANSLATING.md](docs/TRANSLATING.md) (İngilizce). Çince çeviri GoldenDragons'a ait.
+Adding a language requires no code changes—just drop a JSON file into `locales/`. See [docs/TRANSLATING.md](docs/TRANSLATING.md). Currently supports English (`en`), Turkish (`tr`), and Simplified Chinese (`zh-CN`, originally contributed to UnrealHub by GoldenDragons).
 
-## Lisans
+## License
 
-[MIT](LICENSE). Kullanılan kütüphane, yazı tipi ve simgelerin lisansları her sürümde `THIRD-PARTY-LICENSES.txt` dosyasındadır.
+[MIT](LICENSE). Every Windows release includes `THIRD-PARTY-LICENSES.txt` covering bundled libraries, fonts, and icons.

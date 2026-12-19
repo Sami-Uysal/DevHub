@@ -8,7 +8,8 @@ if [[ "${1:-}" == "--skip-build" ]]; then
   SKIP_BUILD=1
 fi
 
-VERSION="$(python3 -c 'import json, subprocess; m = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])); print(next(p["version"] for p in m["packages"] if p["name"] == "dev-hub"))')"
+VERSION="$(python3 -c 'import json, subprocess; m = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"])); print(next(p["version"] for p in m["packages"] if p["name"] == "dev-hub"))')"
+ARCH="$(uname -m)"
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   cargo build --release --locked
@@ -78,11 +79,11 @@ EOF
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 # --- .zip & .dmg ---
-ZIP_NAME="DevHub-${VERSION}-arm64-mac.zip"
+ZIP_NAME="DevHub-${VERSION}-${ARCH}-mac.zip"
 ZIP_FILE="$DIST/$ZIP_NAME"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_FILE"
 
-DMG_NAME="DevHub-${VERSION}-arm64.dmg"
+DMG_NAME="DevHub-${VERSION}-${ARCH}.dmg"
 DMG_FILE="$DIST/$DMG_NAME"
 cp -R "$APP_BUNDLE" "$DMG_ROOT/DevHub.app"
 ln -s /Applications "$DMG_ROOT/Applications"

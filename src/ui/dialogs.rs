@@ -4,7 +4,9 @@ use super::{
     desktop::Pick,
     detail::Action,
     done, format,
-    market::{Install, install_body},
+    market::{
+        GodotInstall, Install, UnityImport, godot_install_body, install_body, unity_import_body,
+    },
     scroll,
     state::Item,
     theme::{self, Weight},
@@ -96,6 +98,8 @@ impl App {
 pub enum Body {
     Ask(Ask),
     Install(Box<Install>),
+    GodotInstall(Box<GodotInstall>),
+    UnityImport(Box<UnityImport>),
     List(String),
     Card {
         id: Option<String>,
@@ -278,6 +282,8 @@ impl Dialog {
         match &self.body {
             Body::Ask(ask) => ask.title,
             Body::Install(install) => install.heading(),
+            Body::GodotInstall(_) => "marketplace.godotInstall",
+            Body::UnityImport(_) => "marketplace.unityImport",
             Body::List(_) => "kanban.addList",
             Body::Card { id: None, .. } => "kanban.newCard",
             Body::Card { .. } => "kanban.editCard",
@@ -370,6 +376,12 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog, text: &I18n) -> Outcome
     if let Body::Install(install) = &mut dialog.body {
         return install_body(app, ui, install, text);
     }
+    if let Body::GodotInstall(install) = &mut dialog.body {
+        return godot_install_body(app, ui, install, text);
+    }
+    if let Body::UnityImport(import) = &mut dialog.body {
+        return unity_import_body(app, ui, import, text);
+    }
     let Some(item) = &dialog.item else {
         return Outcome::Cancel;
     };
@@ -382,7 +394,9 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog, text: &I18n) -> Outcome
         "kanban.listName"
     };
     match &mut dialog.body {
-        Body::Ask(_) | Body::Install(_) => Outcome::Cancel,
+        Body::Ask(_) | Body::Install(_) | Body::GodotInstall(_) | Body::UnityImport(_) => {
+            Outcome::Cancel
+        }
         Body::Property { key, value, .. } => {
             let width = ui.available_width();
             let name = text.t("config.key");
@@ -1018,6 +1032,8 @@ fn confirm(app: &mut App, dialog: Dialog) {
     let body = match body {
         Body::Ask(ask) => return (ask.then)(app),
         Body::Install(install) => return app.confirm_install(*install),
+        Body::GodotInstall(install) => return app.confirm_godot_install(*install),
+        Body::UnityImport(import) => return app.confirm_unity_import(*import),
         body => body,
     };
     let Some(item) = item else { return };
@@ -1174,6 +1190,8 @@ fn confirm(app: &mut App, dialog: Dialog) {
         }
         Body::Ask(_)
         | Body::Install(_)
+        | Body::GodotInstall(_)
+        | Body::UnityImport(_)
         | Body::Engine(None)
         | Body::Tags(_)
         | Body::Stats(_)

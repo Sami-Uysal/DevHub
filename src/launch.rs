@@ -185,7 +185,7 @@ fn shell_command(path: &Path, select: bool) -> Command {
     command
 }
 
-fn spawn(mut command: Command, path: impl AsRef<OsStr>) -> Result<(), Error> {
+pub(crate) fn spawn(mut command: Command, path: impl AsRef<OsStr>) -> Result<(), Error> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -11,6 +11,7 @@ pub mod ini;
 pub mod jobs;
 pub mod launch;
 pub mod library;
+pub mod market;
 pub mod paths;
 pub mod plugins;
 pub mod projects;

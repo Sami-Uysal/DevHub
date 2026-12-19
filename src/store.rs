@@ -154,6 +154,8 @@ pub struct ProjectSize {
 pub struct VaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unity_vault_dir: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }

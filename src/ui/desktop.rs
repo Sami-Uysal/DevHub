@@ -15,6 +15,7 @@ pub enum Pick {
     Image,
     Backup(Box<Item>),
     Vault,
+    UnityVault,
     NewFolder,
 }
 
@@ -112,6 +113,15 @@ pub fn open(app: &mut App, frame: &eframe::Frame, pick: Pick) {
             done(move |app| {
                 if let Some(path) = path {
                     app.set_vault(path);
+                }
+            })
+        }),
+        Pick::UnityVault => app.start("pick", None, move |_| {
+            let title = text.t("marketplace.chooseUnityVault");
+            let path = dialog.set_title(title).pick_folder();
+            done(move |app| {
+                if let Some(path) = path {
+                    app.set_unity_vault(path);
                 }
             })
         }),

@@ -1,6 +1,7 @@
 use crate::{
     detect::{Cancel, Project, Thumbnail},
     epic::Epic,
+    market::godot::GodotLibrary,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
@@ -29,6 +30,7 @@ struct Slot {
 enum Source {
     Known(Thumbnail),
     Web(Arc<Epic>, String),
+    Godot(Arc<GodotLibrary>, String),
 }
 
 type Request = (u64, Source);
@@ -78,6 +80,14 @@ fn open(source: &Source) -> Option<ColorImage> {
             }
             image
         }
+        Source::Godot(godot, url) => {
+            let path = godot.icon(url).ok()?;
+            let image = load(&Thumbnail::File(path.clone()));
+            if image.is_none() {
+                let _ = fs::remove_file(path);
+            }
+            image
+        }
     }
 }
 
@@ -115,6 +125,25 @@ impl Thumbs {
             Web { requests, stop }
         });
         let source = || Source::Web(epic, url.to_string());
+        slot(&mut self.slots, &web.requests, ctx, hasher.finish(), source)
+    }
+
+    pub fn godot_web(
+        &mut self,
+        ctx: &Context,
+        godot: &Arc<GodotLibrary>,
+        url: &str,
+    ) -> Option<TextureHandle> {
+        let mut hasher = DefaultHasher::new();
+        "godot".hash(&mut hasher);
+        url.hash(&mut hasher);
+        let (godot, sender) = (godot.clone(), &self.sender);
+        let web = self.web.get_or_insert_with(|| {
+            let stop = Cancel::default();
+            let requests = workers(4, sender, ctx, &stop);
+            Web { requests, stop }
+        });
+        let source = || Source::Godot(godot, url.to_string());
         slot(&mut self.slots, &web.requests, ctx, hasher.finish(), source)
     }
 

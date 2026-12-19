@@ -2159,3 +2159,184 @@ fn render_screens_multi_engine() {
     let mut narrow_tr = demo_with(wgpu(SMALL_WINDOW, 1.0), demo_data_multi_engine("tr"));
     draw(&mut narrow_tr, &folder, "faz3-live-narrow-tr");
 }
+
+fn demo_godot_assets() -> Vec<crate::market::godot::GodotAsset> {
+    use crate::market::godot::GodotAsset;
+    vec![
+        GodotAsset {
+            id: "1465".into(),
+            title: "Dialogue Manager".into(),
+            author: "nathanhoad".into(),
+            category: "Tools".into(),
+            godot_version: "4.3".into(),
+            license: "MIT".into(),
+            version: "3.1.2".into(),
+            modify_date: "2026-11-12 08:30:00".into(),
+            support_level: "community".into(),
+            description: "Simple branching dialogue system for Godot 4 with visual preview and localization support.".into(),
+            browse_url: Some("https://github.com/nathanhoad/godot_dialogue_manager".into()),
+            ..GodotAsset::default()
+        },
+        GodotAsset {
+            id: "1622".into(),
+            title: "Phantom Camera".into(),
+            author: "ramokz".into(),
+            category: "3D Tools".into(),
+            godot_version: "4.3".into(),
+            license: "MIT".into(),
+            version: "0.8.4".into(),
+            modify_date: "2026-10-29 14:15:00".into(),
+            ..GodotAsset::default()
+        },
+        GodotAsset {
+            id: "2104".into(),
+            title: "Terrain3D".into(),
+            author: "TokisanGames".into(),
+            category: "3D Tools".into(),
+            godot_version: "4.3".into(),
+            license: "MIT".into(),
+            version: "0.9.3".into(),
+            modify_date: "2026-11-04 19:00:00".into(),
+            ..GodotAsset::default()
+        },
+        GodotAsset {
+            id: "1890".into(),
+            title: "LimboAI".into(),
+            author: "limbonaut".into(),
+            category: "Scripts".into(),
+            godot_version: "4.2".into(),
+            license: "MIT".into(),
+            version: "1.2.1".into(),
+            modify_date: "2026-09-18 11:45:00".into(),
+            ..GodotAsset::default()
+        },
+        GodotAsset {
+            id: "1101".into(),
+            title: "Gut Unit Testing".into(),
+            author: "bitwes".into(),
+            category: "Tools".into(),
+            godot_version: "4.3".into(),
+            license: "MIT".into(),
+            version: "9.3.0".into(),
+            modify_date: "2026-11-01 09:20:00".into(),
+            ..GodotAsset::default()
+        },
+        GodotAsset {
+            id: "2409".into(),
+            title: "ProtonScatter".into(),
+            author: "HungryProton".into(),
+            category: "3D Tools".into(),
+            godot_version: "4.2".into(),
+            license: "MIT".into(),
+            version: "4.0.0".into(),
+            modify_date: "2026-08-22 16:05:00".into(),
+            ..GodotAsset::default()
+        },
+    ]
+}
+
+fn demo_unity_vault() -> (
+    PathBuf,
+    Vec<crate::market::unity::UnityVaultPackage>,
+    HashMap<String, crate::market::unity::UnityPackageMeta>,
+) {
+    use crate::market::unity::{UnityPackageMeta, UnityVaultPackage};
+    let folder = PathBuf::from(r"C:\Users\Dev\AppData\Roaming\Unity\Asset Store-5.x");
+    let pkg = |name: &str, category: &str, size_mb: u64, hours_ago: f64| UnityVaultPackage {
+        path: folder.join(category).join(format!("{name}.unitypackage")),
+        name: name.into(),
+        category: category.into(),
+        size: size_mb * 1_048_576,
+        modified: now() - hours_ago * 3_600_000.0,
+    };
+    let packages = vec![
+        pkg("DOTween HOTween v2", "Scripting/Animation", 12, 18.0),
+        pkg("Odin Inspector", "Editor Extensions/System", 48, 72.0),
+        pkg("Low Poly Nature Pack", "3D/Environments", 310, 120.0),
+        pkg("Cinemachine Samples", "Scripting/Camera", 64, 240.0),
+    ];
+    let mut meta = HashMap::new();
+    meta.insert(
+        paths::key(&packages[0].path),
+        UnityPackageMeta {
+            asset_count: 14,
+            root_folder: Some("Demigiant".into()),
+            sample_assets: vec![
+                "Assets/Plugins/Demigiant/DOTween/DOTween.dll".into(),
+                "Assets/Plugins/Demigiant/DOTween/Editor/DOTweenEditor.dll".into(),
+                "Assets/Plugins/Demigiant/DOTween/Modules/DOTweenModuleAudio.cs".into(),
+                "Assets/Plugins/Demigiant/DOTween/Modules/DOTweenModulePhysics.cs".into(),
+                "Assets/Plugins/Demigiant/DOTween/Modules/DOTweenModuleUI.cs".into(),
+                "Assets/Plugins/Demigiant/DOTween/DOTween.XML".into(),
+                "Assets/Plugins/Demigiant/DOTween/readme.txt".into(),
+                "Assets/Resources/DOTweenSettings.asset".into(),
+                "Assets/Plugins/Demigiant/DOTween/DOTweenPro.dll".into(),
+            ],
+            unsafe_paths: Vec::new(),
+        },
+    );
+    (folder, packages, meta)
+}
+
+#[test]
+fn multi_engine_store_tabs_switch_and_stay_idle() {
+    let pictures = tempfile::tempdir().unwrap();
+    let mut test = demo_with(
+        Harness::builder().with_size(WIDE_WINDOW),
+        demo_data_multi_engine("en"),
+    );
+    let app = test.state_mut();
+    app.go(Screen::Market);
+    app.market = market::Market::demo(demo_market(pictures.path()));
+    app.market.select("Coastal Cliffs");
+    app.market.demo_godot(demo_godot_assets());
+    let (u_folder, u_pkgs, u_meta) = demo_unity_vault();
+    app.market.demo_unity(u_folder, u_pkgs, u_meta);
+    test.run();
+
+    for (tab, expected) in [
+        ("Godot", "Dialogue Manager"),
+        ("Unity", "DOTween HOTween v2"),
+        ("Unreal Engine", "Coastal Cliffs"),
+    ] {
+        test.get_by_role_and_label(Kind::Tab, tab).click();
+        test.run();
+        test.get_by_label(expected);
+        let root = &test.output().viewport_output[&egui::ViewportId::ROOT];
+        assert_eq!(root.repaint_delay, Duration::MAX, "{tab}");
+    }
+}
+
+#[test]
+#[ignore = "writes PNG files"]
+fn render_screens_market_multi() {
+    let folder = screens_folder();
+    let pictures = tempfile::tempdir().unwrap();
+    let setup = |lang: &str, size: [f32; 2], store: crate::EngineFamily| {
+        let mut test = demo_with(wgpu(size, 1.0), demo_data_multi_engine(lang));
+        let app = test.state_mut();
+        app.go(Screen::Market);
+        app.market = market::Market::demo(demo_market(pictures.path()));
+        app.market.select("Coastal Cliffs");
+        app.market.demo_godot(demo_godot_assets());
+        let (u_folder, u_pkgs, u_meta) = demo_unity_vault();
+        app.market.demo_unity(u_folder, u_pkgs, u_meta);
+        app.market.show_store(store);
+        test
+    };
+
+    let mut unreal_tr = setup("tr", WIDE_WINDOW, crate::EngineFamily::Unreal);
+    draw(&mut unreal_tr, &folder, "faz4-market-unreal-tr");
+
+    let mut godot_tr = setup("tr", WIDE_WINDOW, crate::EngineFamily::Godot);
+    draw(&mut godot_tr, &folder, "faz4-market-godot-tr");
+
+    let mut unity_tr = setup("tr", WIDE_WINDOW, crate::EngineFamily::Unity);
+    draw(&mut unity_tr, &folder, "faz4-market-unity-tr");
+
+    let mut godot_en = setup("en", WIDE_WINDOW, crate::EngineFamily::Godot);
+    draw(&mut godot_en, &folder, "faz4-market-godot-en");
+
+    let mut unity_narrow_tr = setup("tr", SMALL_WINDOW, crate::EngineFamily::Unity);
+    draw(&mut unity_narrow_tr, &folder, "faz4-market-unity-narrow-tr");
+}
